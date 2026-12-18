@@ -44,8 +44,7 @@ lazy from .market import (
 )
 lazy from .one import build_one_model, render_one_html
 lazy from .opportunities_cli import run_opportunities, run_opportunity
-lazy from .research import load_research_record
-lazy from .research_report import render_research_report
+lazy from .research_report import _render_research_report
 lazy from .research_result import (
     agent_projection,
     build_canonical_research_result,
@@ -183,13 +182,7 @@ def _research(arguments: list[str]) -> None:
         "--as-of", type=lambda value: datetime.strptime(value, "%Y-%m-%d").date(), required=True
     )
     args = parser.parse_args(arguments)
-    record = load_research_record(
-        record_path=args.record,
-        manifest_path=args.manifest,
-        repository_root=Path("."),
-        as_of=args.as_of,
-    )
-    output = render_research_report(
+    output, record = _render_research_report(
         record_path=args.record,
         manifest_path=args.manifest,
         output_path=args.output,

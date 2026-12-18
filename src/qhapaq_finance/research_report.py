@@ -418,6 +418,26 @@ def render_research_report(
     result_manifest_path: Path | None = None,
 ) -> Path:
     """Validate local inputs and atomically render one offline HTML report."""
+    output, _ = _render_research_report(
+        record_path=record_path,
+        manifest_path=manifest_path,
+        output_path=output_path,
+        as_of=as_of,
+        repository_root=repository_root,
+        result_manifest_path=result_manifest_path,
+    )
+    return output
+
+
+def _render_research_report(
+    *,
+    record_path: Path,
+    manifest_path: Path,
+    output_path: Path,
+    as_of: date,
+    repository_root: Path = Path("."),
+    result_manifest_path: Path | None = None,
+) -> tuple[Path, ResearchRecord]:
     root = repository_root.resolve()
     output = output_path.resolve()
     protected = {record_path.resolve(), manifest_path.resolve()}
@@ -475,4 +495,4 @@ def render_research_report(
     result_path.write_text(
         json.dumps(result, indent=2, sort_keys=True, ensure_ascii=False) + "\n", encoding="utf-8"
     )
-    return output
+    return output, record
