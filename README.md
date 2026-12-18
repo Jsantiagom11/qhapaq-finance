@@ -14,37 +14,139 @@ The product direction and evidence contract are defined in the
 > Research software only. Nothing in this repository is investment advice, a recommendation, or
 > evidence of future performance. The software does not execute orders.
 
-## What works today
+## Development status — 2026-12-18
 
-- A methodological cross-sectional momentum backtest ranks assets by trailing return, applies a
-  one-day signal lag, accounts for proportional turnover costs, and compares results with an
-  equal-weight universe benchmark. Deterministic synthetic fixtures test the method; they are not
-  an empirical demonstration.
-- A checksum-validating offline loader reads the committed, byte-frozen ECB daily EUR reference-rate
-  snapshot.
-- An ECB FX tear-sheet renderer produces a deterministic PNG with source hashes, effective date,
-  analysis window, descriptive calculations, and a research-only warning. It is a reproducibility
-  demonstration, not implemented equity research and not a mean-variance or MPT optimizer.
+**Research-only / DEMO_ONLY.** The verified development baseline is
+[`ced1520`](https://github.com/Jsantiagom11/qhapaq-finance/commit/ced15207d8a3052c2db9dc78de6afd381a087544)
+with [CI #231 passing](https://github.com/Jsantiagom11/qhapaq-finance/actions/runs/50320392093).
+The product currently focuses on reproducible equity discovery and evidence-aware company research,
+not automated portfolio decisions.
 
-The repository now implements one bounded QCOM company evidence record and
-thesis/counterthesis workflow. It does not implement observed portfolio ingestion,
-economic-dependency aggregation, decision comparisons, or portfolio optimization.
+```text
+SEC fundamentals + market data
+        -> Diamond discovery and peer-relative ranking
+        -> immutable snapshot + CandidateSet
+        -> Opportunities (research dossiers)
+        -> Executive (bounded company analysis)
+        -> conditional valuation, only with admissible evidence
+```
 
-## Current usage
+### What works today
 
-Qhapaq uses CPython 3.15.3. Use uv 0.14.0 to install the managed interpreter
-and synchronize the locked dependencies.
+| Capability | Implemented surface | Evidence and boundary |
+| --- | --- | --- |
+| Fundamental discovery | Diamond, `screen`, `inspect`, `funnel` | Financial features, peer percentiles, archetypes, ranking and exclusion diagnostics. Historical real-universe acceptance exists. |
+| Reproducible opportunity reports | `opportunities`, `opportunity`, CandidateSet, snapshot manifests | Seal and replay cached inputs; preserve candidate identity, order, hashes, determinant factors, weaknesses and evidence limitations. |
+| Company analysis | `analyze`, `shortlist`, `research` | Bounded evidence-aware analysis and explicit blocked states; frozen QCOM report and Executive integration fixtures are validated. |
+| SEC and accounting | `sec plan-filings`, canonical acquisition/gates, filing fallback, Knowledge Time | Filing provenance, canonical pretax/debt/working-capital handling, temporal eligibility reference and historical replay. Knowledge Time remains DEMO_ONLY. |
+| Conditional valuation | `reverse-dcf`, valuation and Executive goal-seek functions | Calculation and scenario contracts exist. A complete admissible valuation is not demonstrated for the archived shortlist. |
+| Existing research tools | `tearsheet`, momentum baseline, `universe`, `dashboard` | ECB reproducibility demonstration, methodological momentum backtest, registry and bounded offline company reports. |
+
+### Archived Economic Intelligence MVP
+
+The locally sealed S&P 500 replay has a cutoff of **2026-11-27**. It is a historical
+research-routing demonstration, not a current-market scan or an investment recommendation.
+
+| Universe securities | Rankable | Selected | Valuation-ready |
+| ---: | ---: | ---: | ---: |
+| 503 | 139 | 10 | 0/10 |
+
+The five leading research candidates in that particular archived run were:
+
+| Rank | Ticker | Diamond score | Research path |
+| ---: | --- | ---: | --- |
+| 1 | UBER | 85.91 | INFLECTION |
+| 2 | MO | 83.79 | QUALITY_VALUE |
+| 3 | BKNG | 82.19 | INFLECTION |
+| 4 | CRH | 79.92 | INFLECTION |
+| 5 | RMD | 78.93 | INFLECTION |
+
+All five focused dossiers returned `INVESTIGABLE`. They expose determinant factors, peer-relative
+weaknesses, structured observations and research questions. Archived observations have issuer-level
+SEC provenance; exact per-metric filing accession and publication date are not retained in those
+canonical observations. A separate local documentary replay reconciled 353 SEC observations; the
+354th was a market-cap observation. **This is not filing-native or STRICT_V1 point-in-time certification.**
+
+The archived MVP and acquisition receipts require their original local frozen data; generated reports
+and acquisition caches are not included as repository fixtures. Current live discovery, complete
+valuation coverage, observed portfolio ingestion and portfolio optimization remain unproven or
+unimplemented. The canonical direction remains in [the product specification](docs/PRODUCT_SPEC.md).
+
+### Engineering verification
+
+- CPython **3.15.3** and uv **0.14.0**; one pinned runtime in CI.
+- 1,221 tests reported passing locally; the remote CI at the verified baseline completed pytest,
+  Ruff, mypy, the lockfile and publication guard, and the deterministic QCOM render.
+- Local archived replay reproduced the MVP JSON/Markdown and documentary matrix byte-for-byte.
+
+Local benchmark medians before and after the modernization, using the same Python 3.15.3 runtime,
+dependencies and data (not production measurements):
+
+| Workload | Before | After |
+| --- | ---: | ---: |
+| CLI help, cold process | 850 ms | 50 ms |
+| CLI help, maximum RSS | 121 MiB | 19 MiB |
+| Diamond, local fixture | 45.2 ms | 21.4 ms |
+| Executive, frozen fixture | 58.5 ms | 35.7 ms |
+| QCOM, offline report | 36.0 ms | 23.0 ms |
+
+## Quick start
+
+Use uv 0.14.0 or a compatible newer version. The project pins its Python version without changing
+the operating system interpreter.
 
 ```bash
 uv python install --no-bin
-uv sync --frozen --extra data --extra dev
-uv run pytest
+uv sync --frozen --all-extras
+uv run --locked python --version
+uv run --locked qhapaq --help
+uv run --locked pytest
 ```
+
+Screen and inspect the committed **synthetic** Diamond fixture offline to explore the interface:
+
+```bash
+uv run --locked qhapaq screen --input tests/fixtures/diamond/minimal-universe.json
+```
+
+Run the Diamond funnel against an existing exact-cutoff cache (replace the placeholder with your
+actual frozen cache path):
+
+```bash
+uv run --locked qhapaq funnel --universe sp500 --depth 10 --as-of 2026-11-27 \
+  --offline --cache-root /path/to/exact-cutoff-cache
+```
+
+Seal that cache and generate a research report:
+
+```bash
+uv run --locked qhapaq opportunities --as-of 2026-11-27 --universe sp500 \
+  --cache-root /path/to/exact-cutoff-cache --output output/opportunities-2026-11-27 \
+  --top 10
+uv run --locked qhapaq opportunity UBER \
+  --report output/opportunities-2026-11-27/opportunities.json
+```
+
+The historical opportunity command is strictly offline and fails explicitly if the required
+exact-cutoff evidence cannot be verified. Its output includes JSON, Markdown, checksum and snapshot.
+The example ticker refers to the archived research-routing demonstration only.
+
+For bounded company analysis using the configured evidence and market interfaces:
+
+```bash
+uv run --locked qhapaq analyze QCOM
+uv run --locked qhapaq shortlist --universe sp500 --depth 5 --format text
+```
+
+These commands may require additional evidence or provider access and may return BLOCKED.
+They do not guarantee a completed valuation.
+
+## Other reproducibility workflows
 
 Run the existing momentum baseline with mutable provider data:
 
 ```bash
-uv run qhapaq --tickers SPY QQQ IWM EFA --start 2015-01-01 --cost-bps 10
+uv run --locked qhapaq --tickers SPY QQQ IWM EFA --start 2015-01-01 --cost-bps 10
 ```
 
 Provider results can change with corrections and the chosen end date. This command does not create
@@ -99,14 +201,17 @@ uncertainty. `sharpe_zero_rf` is descriptive and is not a significance test.
 
 ## Repository map
 
-```text
-docs/PRODUCT_SPEC.md          canonical product and evidence contract
-docs/governance/             workflow, state, decisions, actions, and evidence index
-docs/reports/daily/          execution-evidence reports
-data/frozen/ecb/             verified ECB snapshot and provenance manifest
-src/qhapaq_finance/          momentum baseline, data validation, and ECB renderer
-tests/                       deterministic method and evidence-boundary tests
-```
+| Path | Role |
+| --- | --- |
+| [`diamond/`](src/qhapaq_finance/diamond/) | Fundamentals, providers, scoring, ranking, immutable snapshots |
+| [`candidate_set.py`](src/qhapaq_finance/candidate_set.py) | Sealed candidate identity and selection |
+| [`opportunities.py`](src/qhapaq_finance/opportunities.py) | Research report and focused dossiers |
+| [`executive/`](src/qhapaq_finance/executive/) | Shortlist, identity handoff, goal seeking and diagnostics |
+| [`analysis.py`](src/qhapaq_finance/analysis.py) | Evidence-aware analysis orchestration |
+| [`accounting.py`](src/qhapaq_finance/accounting.py), [`valuation.py`](src/qhapaq_finance/valuation.py) | Financial calculations and valuation contracts |
+| [`knowledge_time.py`](src/qhapaq_finance/knowledge_time.py) | Reference temporal eligibility decisions |
+| [`docs/PRODUCT_SPEC.md`](docs/PRODUCT_SPEC.md) | Canonical direction and evidence contract |
+| [`tests/`](tests/) | Deterministic contracts, regression fixtures and integration tests |
 
 ## Research universe foundation
 
