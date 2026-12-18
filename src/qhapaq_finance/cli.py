@@ -4,7 +4,7 @@ import shutil
 import sys
 import webbrowser
 from collections.abc import Callable
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import cast
 
@@ -555,7 +555,7 @@ def _market(arguments: list[str]) -> None:
     if args.max_age_minutes <= 0:
         parser.error("--max-age-minutes must be positive")
 
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     snapshot = (
         load_market_snapshot(args.snapshot)
         if args.snapshot is not None
@@ -647,7 +647,7 @@ def _one(arguments: list[str]) -> None:
         parser.error("--max-age-minutes must be positive")
 
     ticker = args.ticker.strip().upper()
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     snapshot = (
         load_market_snapshot(args.snapshot)
         if args.snapshot is not None

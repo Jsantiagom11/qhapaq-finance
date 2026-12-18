@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from datetime import date, datetime, timezone
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 import pytest
@@ -52,7 +52,7 @@ class FakeFmpClient:
                             21,
                             16,
                             0,
-                            tzinfo=timezone.utc,
+                            tzinfo=UTC,
                         ).timestamp()
                     ),
                 }

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping
-from datetime import date, datetime, time, timedelta, timezone
+from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 from urllib.parse import urlencode
 
@@ -29,7 +29,7 @@ def _yahoo_symbol(ticker: str) -> str:
 
 
 def _utc_timestamp(value: date) -> int:
-    return int(datetime.combine(value, time.min, tzinfo=timezone.utc).timestamp())
+    return int(datetime.combine(value, time.min, tzinfo=UTC).timestamp())
 
 
 def _positive_number(value: object) -> float | None:
@@ -46,8 +46,8 @@ def _utc_date(value: object) -> date | None:
     if not math.isfinite(number):
         return None
     try:
-        return datetime.fromtimestamp(number, tz=timezone.utc).date()
-    except (OverflowError, OSError, ValueError):
+        return datetime.fromtimestamp(number, tz=UTC).date()
+    except OverflowError, OSError, ValueError:
         return None
 
 

@@ -6,7 +6,7 @@ import hashlib
 import json
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 from .market import FreshnessPolicy, MarketSnapshot, fetch_yfinance_snapshot, write_market_snapshot
@@ -124,7 +124,7 @@ def _market_input_from_profile(
             registry=registry,
             root=root,
             now=evaluation_at
-            or datetime.combine(evaluation_as_of, datetime.min.time(), tzinfo=timezone.utc),
+            or datetime.combine(evaluation_as_of, datetime.min.time(), tzinfo=UTC),
         )
     except MarketEvidenceError as exc:
         raise MarketInputError("MARKET_QUALITY_FAILED") from exc

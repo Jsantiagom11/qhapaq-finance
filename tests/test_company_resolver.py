@@ -3,7 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Mapping
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -82,7 +82,7 @@ def test_refresh_uses_sec_client_and_resolves_normalized_cached_identity(tmp_pat
     client, transport = _client(SecResponse(200, {"Content-Type": "application/json"}, raw))
     resolver = CompanyResolver(cache_path=tmp_path / "company_tickers.json")
 
-    assert resolver.refresh(client, now=lambda: datetime(2026, 9, 11, tzinfo=timezone.utc)) == 2
+    assert resolver.refresh(client, now=lambda: datetime(2026, 9, 11, tzinfo=UTC)) == 2
     company = resolver.resolve(" aapl ")
 
     assert transport.urls == [SEC_COMPANY_TICKERS_URL]

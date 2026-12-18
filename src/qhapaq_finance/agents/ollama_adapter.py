@@ -117,7 +117,7 @@ class OllamaProvider:
         try:
             with self._opener(request, timeout=self._timeout) as response:
                 response.read()
-        except (HTTPError, URLError, TimeoutError, OSError):
+        except HTTPError, URLError, TimeoutError, OSError:
             self._unload_succeeded = False
             return False
         self._unload_succeeded = True

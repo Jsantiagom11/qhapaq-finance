@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta
 from typing import Protocol
 from urllib.parse import urlencode
 
@@ -393,9 +393,9 @@ class FmpProvider:
         try:
             observed = datetime.fromtimestamp(
                 timestamp,
-                tz=timezone.utc,
+                tz=UTC,
             ).date()
-        except (OverflowError, OSError, ValueError):
+        except OverflowError, OSError, ValueError:
             return None
 
         return _business_day_age(observed, as_of)
@@ -741,9 +741,9 @@ class FmpProvider:
                 try:
                     quote_date = datetime.fromtimestamp(
                         timestamp,
-                        tz=timezone.utc,
+                        tz=UTC,
                     ).date()
-                except (OverflowError, OSError, ValueError):
+                except OverflowError, OSError, ValueError:
                     quote_date = as_of
 
             quote_identity = (

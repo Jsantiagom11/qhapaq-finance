@@ -1,7 +1,7 @@
 import hashlib
 import json
 from dataclasses import replace
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -147,7 +147,7 @@ def test_rejects_ambiguous_naive_and_noncausal_timestamps() -> None:
             context(invalid)
     with pytest.raises(ValueError, match="execution"):
         replace(context(SYNTHETIC_PUBLIC), execution_started_at=SYNTHETIC_PUBLIC)
-    assert context(CLOSE).information_cutoff_at.tzinfo is timezone.utc
+    assert context(CLOSE).information_cutoff_at.tzinfo is UTC
 
 
 def test_identity_and_contradictions(content: bytes, timing: FilingTiming) -> None:
@@ -195,7 +195,7 @@ def test_rejects_cutoff_on_another_eastern_date() -> None:
     ctx = context(SYNTHETIC_PUBLIC)
     with pytest.raises(ValueError, match="session_date"):
         replace(ctx, session_date=date(2026, 2, 14))
-    utc_next_day = datetime(2026, 2, 14, 1, tzinfo=timezone.utc)
+    utc_next_day = datetime(2026, 2, 14, 1, tzinfo=UTC)
     assert replace(
         ctx, information_cutoff_at=utc_next_day, execution_started_at=utc_next_day + SECOND
     ).session_date == date(2026, 2, 13)
@@ -287,7 +287,7 @@ def test_exact_version_conflicts_with_later_linked_acceptance(
         timing,
         accession="0001543151-26-000041",
         filing_date=date(2026, 11, 4),
-        accepted_at=datetime(2026, 11, 4, 21, tzinfo=timezone.utc),
+        accepted_at=datetime(2026, 11, 4, 21, tzinfo=UTC),
     )
     proof = replace(synthetic_proof(timing, COMPANYFACTS), synthetic=synthetic)
     result = evaluate_companyfacts(

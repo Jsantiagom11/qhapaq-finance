@@ -55,7 +55,7 @@ def main() -> int:
             continue
         try:
             text = path.read_text(encoding="utf-8")
-        except (UnicodeDecodeError, OSError):
+        except UnicodeDecodeError, OSError:
             continue
         for line_no, line in enumerate(text.splitlines(), start=1):
             for label, pattern in PATTERNS:

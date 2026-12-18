@@ -458,7 +458,7 @@ class AnalysisOrchestrator:
                     plan.identity.ticker,
                     self.root,
                 )
-        except (ResearchResultError, UniverseError, ValueError, OSError):
+        except ResearchResultError, UniverseError, ValueError, OSError:
             blocked = self._blocked_plan(
                 AnalysisStatus.BLOCKED,
                 plan.identity,
@@ -899,7 +899,7 @@ class AnalysisOrchestrator:
                     sec_quality,
                 ),
             )
-        except (OSError, ValueError, KeyError, TypeError):
+        except OSError, ValueError, KeyError, TypeError:
             return None
 
     def _generic_canonical_result(
@@ -1126,7 +1126,7 @@ class AnalysisOrchestrator:
         try:
             facts, spec = promote_local_sec_accounting_evidence(LocalSecCorpus(self.root), identity)
             return normalize_accounting_snapshot(facts, spec=spec, tax_rate=None)
-        except (AccountingError, LocalSecCorpusError, OSError, ValueError):
+        except AccountingError, LocalSecCorpusError, OSError, ValueError:
             return None
 
     def _canonical_market_input(
@@ -1146,7 +1146,7 @@ class AnalysisOrchestrator:
                 evaluation_as_of=evaluation_as_of,
                 valuation_shares=snapshot.valuation_shares,
             )
-        except (MarketInputError, UniverseError, OSError, ValueError):
+        except MarketInputError, UniverseError, OSError, ValueError:
             return None
 
     @staticmethod

@@ -5,7 +5,7 @@ import json
 import os
 import shutil
 import sys
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from types import MappingProxyType
 
@@ -226,12 +226,12 @@ def test_generic_accounting_snapshot_consumes_temporary_canonical_market_evidenc
             ticker="AAPL",
             price=100.0,
             currency="USD",
-            observed_at=datetime(2026, 6, 27, tzinfo=timezone.utc),
-            retrieved_at=datetime(2026, 6, 27, tzinfo=timezone.utc),
+            observed_at=datetime(2026, 6, 27, tzinfo=UTC),
+            retrieved_at=datetime(2026, 6, 27, tzinfo=UTC),
             source="yfinance",
             market_state=MarketState.REGULAR,
         ),
-        now=datetime(2026, 6, 27, tzinfo=timezone.utc),
+        now=datetime(2026, 6, 27, tzinfo=UTC),
     )
     issuers_path = tmp_path / "data/domain/issuers.json"
     issuers = json.loads(issuers_path.read_text(encoding="utf-8"))

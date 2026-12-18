@@ -3,7 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Mapping
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -62,7 +62,7 @@ def _stage(
 def test_inventory_reports_missing_stale_staged_and_invalid_without_network(tmp_path: Path) -> None:
     requirement = _requirement()
     inventory = EvidenceInventory(tmp_path)
-    now = datetime(2026, 9, 11, tzinfo=timezone.utc)
+    now = datetime(2026, 9, 11, tzinfo=UTC)
     assert inventory.inspect(requirement, now=now).state is EvidenceState.MISSING
     _stage(tmp_path, requirement, now - timedelta(days=8))
     assert inventory.inspect(requirement, now=now).state is EvidenceState.STALE

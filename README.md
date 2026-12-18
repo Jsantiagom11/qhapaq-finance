@@ -32,17 +32,19 @@ economic-dependency aggregation, decision comparisons, or portfolio optimization
 
 ## Current usage
 
+Qhapaq uses CPython 3.15.3. Use uv 0.14.0 to install the managed interpreter
+and synchronize the locked dependencies.
+
 ```bash
-python -m venv .venv
-source .venv/bin/activate              # Windows PowerShell: .venv\Scripts\Activate.ps1
-python -m pip install -e ".[data,dev]"
-pytest
+uv python install --no-bin
+uv sync --frozen --extra data --extra dev
+uv run pytest
 ```
 
 Run the existing momentum baseline with mutable provider data:
 
 ```bash
-qhapaq --tickers SPY QQQ IWM EFA --start 2015-01-01 --cost-bps 10
+uv run qhapaq --tickers SPY QQQ IWM EFA --start 2015-01-01 --cost-bps 10
 ```
 
 Provider results can change with corrections and the chosen end date. This command does not create
@@ -51,7 +53,7 @@ a vintage, reproducible research record.
 Render the reproducibility demonstration entirely from the committed ECB snapshot:
 
 ```bash
-qhapaq tearsheet \
+uv run qhapaq tearsheet \
   --data data/frozen/ecb/exr_daily_eur_reference_rates_2015-01-01_2026-08-31.csv \
   --manifest data/frozen/ecb/exr_daily_eur_reference_rates_2015-01-01_2026-08-31.manifest.json \
   --output /tmp/qhapaq-ecb-tearsheet.png \
@@ -61,7 +63,7 @@ qhapaq tearsheet \
 Render the verified QCOM company-research report from frozen local evidence:
 
 ```bash
-qhapaq research \
+uv run qhapaq research \
   --record data/research/qcom/research.json \
   --manifest data/research/qcom/manifest.json \
   --output artifacts/research/qcom/research.html \
@@ -76,7 +78,7 @@ ignored.
 Plan historical SEC filing fallback from captured SEC submissions and company facts:
 
 ```bash
-qhapaq sec plan-filings 0001543151 --as-of 2026-09-22 \
+uv run qhapaq sec plan-filings 0001543151 --as-of 2026-09-22 \
   --submissions /path/to/submissions.json --companyfacts /path/to/companyfacts.json
 ```
 
@@ -126,8 +128,8 @@ labelled illustrative fixtures, not evidence-backed research.
 Inspect the supplied universe and the serial, issuer-deduplicated agent plan:
 
 ```bash
-qhapaq universe sp500-top10
-qhapaq universe sp500-top10 --agent-plan
+uv run qhapaq universe sp500-top10
+uv run qhapaq universe sp500-top10 --agent-plan
 ```
 
 The agent layer remains deterministic-finance first, generative interpretation
@@ -153,7 +155,7 @@ full-page WebKit screenshots. Playwright is an optional dependency and is not ne
 WSL2 one-time setup:
 
 ```bash
-uv sync --extra visual
+uv sync --frozen --extra visual
 uv run playwright install webkit
 # If Playwright reports missing Linux libraries, review and run explicitly:
 uv run playwright install-deps webkit

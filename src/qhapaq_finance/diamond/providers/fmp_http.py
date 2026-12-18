@@ -142,7 +142,7 @@ class FmpClient:
                 )
                 try:
                     delay = max(0.0, float(retry_after))
-                except (TypeError, ValueError):
+                except TypeError, ValueError:
                     delay = 0.0
 
                 self._sleep(delay)

@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import shutil
 import sys
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -23,7 +23,7 @@ from tests.aapl_debt_precision import install_aapl_opening_fixture
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
 AAPL_SEC_FIXTURE = REPOSITORY_ROOT / "tests/fixtures/sec_corpus/AAPL"
-FIXTURE_NOW = datetime(2026, 9, 15, 16, tzinfo=timezone.utc)
+FIXTURE_NOW = datetime(2026, 9, 15, 16, tzinfo=UTC)
 FAST_INCOMPATIBLE_MARKERS = ("integration", "browser", "socket", "live_data")
 _fast_socket_guard_active = False
 _fast_socket_audit_hook_installed = False

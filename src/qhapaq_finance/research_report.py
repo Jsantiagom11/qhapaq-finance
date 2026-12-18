@@ -404,7 +404,7 @@ def _git(root: Path, *args: str) -> str:
         return subprocess.run(
             ["git", *args], cwd=root, check=True, capture_output=True, text=True
         ).stdout.strip()
-    except (OSError, subprocess.CalledProcessError):
+    except OSError, subprocess.CalledProcessError:
         return "unavailable"
 
 

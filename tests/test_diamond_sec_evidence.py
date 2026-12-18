@@ -1,6 +1,6 @@
 import json
 from collections.abc import Mapping
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -105,7 +105,7 @@ def test_amendment_after_as_of_is_not_historical_evidence() -> None:
 
 
 def test_fresh_manifest_performs_zero_sec_requests(tmp_path: Path) -> None:
-    now = datetime(2026, 9, 22, 12, tzinfo=timezone.utc)
+    now = datetime(2026, 9, 22, 12, tzinfo=UTC)
     payload = revenue_payload(amendment_filed="2026-08-15", amendment_value=110.0)
 
     client = FakeSecHttpClient([SecResponse(200, {"ETag": '"v1"'}, json.dumps(payload).encode())])
@@ -135,7 +135,7 @@ def test_fresh_manifest_performs_zero_sec_requests(tmp_path: Path) -> None:
 def test_offline_exact_cutoff_replays_stale_manifest_and_audits_files(
     tmp_path: Path,
 ) -> None:
-    base = datetime(2026, 9, 22, 0, tzinfo=timezone.utc)
+    base = datetime(2026, 9, 22, 0, tzinfo=UTC)
     payload = revenue_payload(amendment_filed="2026-08-15", amendment_value=110.0)
     seed = SecEvidenceStore(
         root=tmp_path / "sec",
@@ -200,7 +200,7 @@ def test_offline_refresh_is_rejected(tmp_path: Path) -> None:
 
 
 def test_refresh_bypasses_ttl_and_refetches_unconditionally(tmp_path: Path) -> None:
-    now = datetime(2026, 9, 22, 12, tzinfo=timezone.utc)
+    now = datetime(2026, 9, 22, 12, tzinfo=UTC)
     original = revenue_payload(
         amendment_filed="2026-08-15",
         amendment_value=110.0,
@@ -241,7 +241,7 @@ def test_refresh_bypasses_ttl_and_refetches_unconditionally(tmp_path: Path) -> N
 
 
 def test_stale_manifest_with_etag_304_preserves_revision(tmp_path: Path) -> None:
-    base = datetime(2026, 9, 22, 0, tzinfo=timezone.utc)
+    base = datetime(2026, 9, 22, 0, tzinfo=UTC)
     payload = revenue_payload(amendment_filed="2026-08-15", amendment_value=110.0)
 
     seed_client = FakeSecHttpClient(
@@ -270,7 +270,7 @@ def test_stale_manifest_with_etag_304_preserves_revision(tmp_path: Path) -> None
 
 
 def test_stale_manifest_uses_last_modified_when_etag_missing(tmp_path: Path) -> None:
-    base = datetime(2026, 9, 22, 0, tzinfo=timezone.utc)
+    base = datetime(2026, 9, 22, 0, tzinfo=UTC)
     payload = revenue_payload(amendment_filed="2026-08-15", amendment_value=110.0)
 
     seed = FakeSecHttpClient(
@@ -305,7 +305,7 @@ def test_stale_manifest_uses_last_modified_when_etag_missing(tmp_path: Path) -> 
 def test_stale_manifest_without_validators_refetches_unconditionally(
     tmp_path: Path,
 ) -> None:
-    base = datetime(2026, 9, 22, 0, tzinfo=timezone.utc)
+    base = datetime(2026, 9, 22, 0, tzinfo=UTC)
 
     first_payload = revenue_payload(
         amendment_filed="2026-08-15",
@@ -347,7 +347,7 @@ def test_wrong_cik_fails_closed(tmp_path: Path) -> None:
         root=tmp_path / "sec",
         client=client,
         legacy_cache=None,
-        now=lambda: datetime(2026, 9, 22, 12, tzinfo=timezone.utc),
+        now=lambda: datetime(2026, 9, 22, 12, tzinfo=UTC),
     )
 
     with pytest.raises(SecEvidenceError, match="SEC_CIK_MISMATCH"):
@@ -355,7 +355,7 @@ def test_wrong_cik_fails_closed(tmp_path: Path) -> None:
 
 
 def test_corrupt_blob_checksum_fails_closed(tmp_path: Path) -> None:
-    now = datetime(2026, 9, 22, 12, tzinfo=timezone.utc)
+    now = datetime(2026, 9, 22, 12, tzinfo=UTC)
     payload = revenue_payload(amendment_filed="2026-08-15", amendment_value=110.0)
 
     client = FakeSecHttpClient([SecResponse(200, {}, json.dumps(payload).encode())])
@@ -395,7 +395,7 @@ def test_valid_legacy_cache_is_migrated_without_network(tmp_path: Path) -> None:
         root=tmp_path / "sec",
         client=None,
         legacy_cache=legacy,
-        now=lambda: datetime(2026, 9, 22, 12, tzinfo=timezone.utc),
+        now=lambda: datetime(2026, 9, 22, 12, tzinfo=UTC),
     )
     resolved = store.resolve("0000320193", date(2026, 9, 22))
 
@@ -423,7 +423,7 @@ def test_legacy_cache_wrong_as_of_is_not_migrated(tmp_path: Path) -> None:
         root=tmp_path / "sec",
         client=client,
         legacy_cache=legacy,
-        now=lambda: datetime(2026, 9, 22, 12, tzinfo=timezone.utc),
+        now=lambda: datetime(2026, 9, 22, 12, tzinfo=UTC),
     )
 
     resolved = store.resolve("0000320193", date(2026, 9, 22))

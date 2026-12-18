@@ -8,7 +8,7 @@ import os
 import tempfile
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
@@ -82,7 +82,7 @@ class CompanyResolver:
         normalized = _ticker(ticker)
         try:
             cache = _load_cache(self.cache_path)
-        except (OSError, json.JSONDecodeError, ResolverError):
+        except OSError, json.JSONDecodeError, ResolverError:
             return None
         for entry in cache["entries"]:
             if entry["ticker"] == normalized:
@@ -104,7 +104,7 @@ class CompanyResolver:
         except json.JSONDecodeError as exc:
             raise ResolverError("SEC company reference response is not JSON") from exc
         entries = _entries_from_sec(payload)
-        fetched_at = (now or (lambda: datetime.now(timezone.utc)))().astimezone(timezone.utc)
+        fetched_at = (now or (lambda: datetime.now(UTC)))().astimezone(UTC)
         source = {
             "source_url": SEC_COMPANY_TICKERS_URL,
             "fetched_at": fetched_at.isoformat().replace("+00:00", "Z"),

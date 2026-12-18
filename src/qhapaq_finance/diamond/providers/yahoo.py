@@ -6,7 +6,7 @@ import json
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from datetime import date, datetime, timezone
+from datetime import UTC, date, datetime
 from http.client import HTTPConnection, HTTPSConnection
 from pathlib import Path
 from typing import Protocol
@@ -234,8 +234,8 @@ class YahooBatchMarketProvider:
                 if isinstance(timestamp, bool) or not isinstance(timestamp, (int, float)):
                     continue
                 try:
-                    observed = datetime.fromtimestamp(timestamp, tz=timezone.utc).date()
-                except (OverflowError, OSError, ValueError):
+                    observed = datetime.fromtimestamp(timestamp, tz=UTC).date()
+                except OverflowError, OSError, ValueError:
                     continue
                 if price is not None and observed <= as_of:
                     selected = (price, observed)

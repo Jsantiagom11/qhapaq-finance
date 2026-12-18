@@ -4,7 +4,7 @@ import gzip
 import threading
 import zlib
 from collections.abc import Mapping
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from email.utils import format_datetime
 
 import pytest
@@ -139,7 +139,7 @@ def test_retry_after_seconds_is_respected() -> None:
 
 
 def test_retry_after_http_date_is_respected() -> None:
-    now = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    now = datetime(2026, 1, 1, tzinfo=UTC)
     retry_at = format_datetime(now + timedelta(seconds=12), usegmt=True)
     transport = FakeTransport(
         [SecResponse(503, {"Retry-After": retry_at}, b"busy"), SecResponse(200, {}, b"")]

@@ -1,5 +1,5 @@
 import re
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -11,7 +11,7 @@ ROOT = Path(__file__).parents[1]
 
 
 def _snapshot(ticker: str, *, market_cap: float | None) -> MarketSnapshot:
-    observed = datetime(2026, 9, 7, 20, 0, tzinfo=timezone.utc)
+    observed = datetime(2026, 9, 7, 20, 0, tzinfo=UTC)
     return MarketSnapshot(
         ticker=ticker,
         price=230.36 if ticker == "NVDA" else 170.0,

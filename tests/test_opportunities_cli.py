@@ -3,7 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 from dataclasses import replace
-from datetime import date, datetime, timezone
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 import pytest
@@ -50,7 +50,7 @@ def _manifests() -> tuple[SecEvidenceManifest, ...]:
             request_identity=(
                 f"https://data.sec.gov/api/xbrl/companyfacts/CIK{index + 1:010d}.json"
             ),
-            retrieved_at=datetime(2026, 9, 22, tzinfo=timezone.utc),
+            retrieved_at=datetime(2026, 9, 22, tzinfo=UTC),
             data_as_of=AS_OF,
             payload_sha256=f"{index + 1:064x}",
             evidence_revision_sha256=f"{index + 101:064x}",

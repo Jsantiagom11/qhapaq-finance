@@ -7,17 +7,15 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        python-version: ["3.10", "3.12"]
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
         with:
-          python-version: ${{ matrix.python-version }}
+          version: "0.14.0"
           enable-cache: true
-      - run: python scripts/check_publication.py
-      - run: uv sync --frozen --extra dev
+      - run: uv python install --no-bin
+      - run: uv sync --frozen --all-extras
+      - run: uv run --locked python scripts/check_publication.py
       - run: uv lock --check
       - run: uv run ruff format --check .
       - run: uv run ruff check .
@@ -40,7 +38,7 @@ jobs:
           sha256sum --check data/research/qcom/canonical-render.sha256
       - uses: actions/upload-artifact@v4
         with:
-          name: qcom-research-python-${{ matrix.python-version }}
+          name: qcom-research
           path: |
             reports/generated/qcom-research-a.html
             reports/generated/qcom-research.manifest.json

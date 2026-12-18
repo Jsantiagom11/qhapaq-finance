@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping
-from datetime import date, datetime, timezone
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import cast
 
@@ -321,7 +321,7 @@ def make_sec_first_provider(
             root=tmp_path / "sec-evidence",
             client=evidence_client,
             legacy_cache=None,
-            now=lambda: datetime(2026, 9, 22, 12, tzinfo=timezone.utc),
+            now=lambda: datetime(2026, 9, 22, 12, tzinfo=UTC),
         ),
         canonical_cache=CanonicalIssuerCache(DiamondCache(tmp_path / "canonical")),
         market_provider=market_provider,
@@ -339,7 +339,7 @@ def test_offline_provider_never_canonicalizes_or_writes_a_cache_miss(
         root=evidence_root,
         client=FakeSecClient(_companyfacts()),
         legacy_cache=None,
-        now=lambda: datetime(2026, 9, 22, 12, tzinfo=timezone.utc),
+        now=lambda: datetime(2026, 9, 22, 12, tzinfo=UTC),
     ).resolve("0000320193", cutoff)
     replay_store = InstrumentedEvidenceStore(
         root=evidence_root,

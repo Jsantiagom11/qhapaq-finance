@@ -128,7 +128,7 @@ def evaluate_sec_canonical_gate(
             None,
             SecCanonicalDiagnostic(exc.metric_id, exc.target_end, exc.detail),
         )
-    except (AccountingError, TypeError, ValueError):
+    except AccountingError, TypeError, ValueError:
         return SecCanonicalGateResult(
             SecCanonicalGateState.BLOCKED,
             SecCanonicalReason.CANONICAL_INVARIANT,

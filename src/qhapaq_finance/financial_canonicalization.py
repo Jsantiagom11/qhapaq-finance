@@ -1148,5 +1148,5 @@ def _rounding_interval_contains(value: Decimal, decimals: int, candidate: Decima
                 context.prec, max(value.adjusted(), candidate.adjusted()) - minimum_exponent + 2
             )
             return abs(value - candidate) <= radius
-    except (DecimalException, OverflowError, ValueError):
+    except DecimalException, OverflowError, ValueError:
         return False

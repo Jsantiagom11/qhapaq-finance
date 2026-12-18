@@ -7,7 +7,7 @@ import json
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import date, datetime, timezone
+from datetime import UTC, date, datetime
 from enum import Enum
 from zoneinfo import ZoneInfo
 
@@ -25,7 +25,7 @@ def _utc(value: datetime) -> datetime:
         or value.utcoffset() != value.replace(fold=1 - value.fold).utcoffset()
     ):
         raise ValueError("timestamp requires an unambiguous UTC offset")
-    return value.astimezone(timezone.utc)
+    return value.astimezone(UTC)
 
 
 def _cik(value: object) -> str:

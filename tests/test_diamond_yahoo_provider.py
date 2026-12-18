@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import date, datetime, timezone
+from datetime import UTC, date, datetime
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
@@ -18,8 +18,8 @@ class FakeClient:
         assert query["range"] == ["5d"]
         assert query["interval"] == ["1d"]
         self.requests += 1
-        aapl_time = int(datetime(2026, 9, 21, 20, tzinfo=timezone.utc).timestamp())
-        brk_time = int(datetime(2026, 9, 18, 20, tzinfo=timezone.utc).timestamp())
+        aapl_time = int(datetime(2026, 9, 21, 20, tzinfo=UTC).timestamp())
+        brk_time = int(datetime(2026, 9, 18, 20, tzinfo=UTC).timestamp())
         return {
             "spark": {
                 "result": [
@@ -96,7 +96,7 @@ class TenSymbolLimitClient:
             raise RuntimeError("provider rejects batches larger than ten symbols")
 
         self.requests += 1
-        timestamp = int(datetime(2026, 9, 21, 20, tzinfo=timezone.utc).timestamp())
+        timestamp = int(datetime(2026, 9, 21, 20, tzinfo=UTC).timestamp())
 
         return {
             "spark": {

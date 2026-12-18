@@ -135,7 +135,7 @@ class DomainRegistry:
                         ),
                         report,
                     )
-            except (EvidenceQualityError, ValueError, OSError):
+            except EvidenceQualityError, ValueError, OSError:
                 report = None
         evidence = report is not None
         deterministic = bool(

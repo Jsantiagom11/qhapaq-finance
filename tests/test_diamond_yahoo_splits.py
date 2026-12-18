@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import date, datetime, timezone
+from datetime import UTC, date, datetime
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
@@ -83,8 +83,8 @@ def test_valid_no_event_response_returns_identity_factor(tmp_path: Path) -> None
     query = parse_qs(request.query)
     assert request.path == "/v8/finance/chart/AAA"
     assert query == {
-        "period1": [str(int(datetime(2026, 6, 30, tzinfo=timezone.utc).timestamp()))],
-        "period2": [str(int(datetime(2026, 9, 22, tzinfo=timezone.utc).timestamp()))],
+        "period1": [str(int(datetime(2026, 6, 30, tzinfo=UTC).timestamp()))],
+        "period2": [str(int(datetime(2026, 9, 22, tzinfo=UTC).timestamp()))],
         "interval": ["1d"],
         "events": ["splits"],
     }

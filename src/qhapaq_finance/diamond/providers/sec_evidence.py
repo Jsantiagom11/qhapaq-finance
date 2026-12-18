@@ -4,7 +4,7 @@ import hashlib
 import json
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Protocol
 
@@ -172,7 +172,7 @@ class SecEvidenceStore:
         self.root = Path(root)
         self.client = client
         self.legacy_cache = legacy_cache
-        self._now = now or (lambda: datetime.now(timezone.utc))
+        self._now = now or (lambda: datetime.now(UTC))
         self.offline = offline
         self._read_paths: set[Path] = set()
         self._resolved_manifests: dict[str, SecEvidenceManifest] = {}

@@ -6,7 +6,7 @@ import hashlib
 import json
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from enum import Enum
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol
@@ -157,7 +157,7 @@ class EvidenceInventory:
                 return EvidenceItem(
                     requirement, EvidenceState.STAGED, "awaiting verification", raw_path
                 )
-            except (OSError, ValueError, KeyError, json.JSONDecodeError):
+            except OSError, ValueError, KeyError, json.JSONDecodeError:
                 return EvidenceItem(
                     requirement, EvidenceState.INVALID, "invalid staged metadata", None
                 )
@@ -277,12 +277,12 @@ class EvidencePlanner:
                         for item in requirements
                     ),
                 )
-            current = now or datetime.now(timezone.utc)
+            current = now or datetime.now(UTC)
             return EvidencePlan(
                 "evidence-plan-v1",
                 tuple(self.inventory.inspect(item, now=current) for item in requirements),
             )
-        item = self.inventory.inspect(requirement, now=now or datetime.now(timezone.utc))
+        item = self.inventory.inspect(requirement, now=now or datetime.now(UTC))
         return EvidencePlan("evidence-plan-v1", (item,))
 
 
@@ -308,7 +308,7 @@ class AcquisitionCoordinator:
                 continue
             try:
                 staged = provider.acquire(item.requirement)
-            except (OSError, ValueError, RuntimeError):
+            except OSError, ValueError, RuntimeError:
                 items.append(
                     EvidenceItem(
                         item.requirement, EvidenceState.BLOCKED, "provider acquisition failed", None

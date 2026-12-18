@@ -7,7 +7,7 @@ import json
 import os
 import tempfile
 from dataclasses import dataclass
-from datetime import date, datetime, timezone
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 
@@ -128,7 +128,7 @@ class DiamondCache:
         if not provider.strip():
             raise DiamondCacheError("CACHE_PROVIDER_REQUIRED")
 
-        retrieved_at = datetime.now(timezone.utc)
+        retrieved_at = datetime.now(UTC)
         payload_sha256 = _sha256(payload)
 
         document = {
