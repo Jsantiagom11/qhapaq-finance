@@ -5,8 +5,6 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import os
-import tempfile
 from collections.abc import Mapping
 from datetime import date
 from pathlib import Path
@@ -22,6 +20,7 @@ from .candidate_set import (
     DiamondTopNPolicy,
     SnapshotStatus,
 )
+from .diamond.atomic_file import atomic_write
 from .diamond.cache import DiamondCacheError
 from .diamond.canonical_json import sha256_canonical_json
 from .diamond.cli import _iso_date, _production_funnel_provider
@@ -68,27 +67,6 @@ class _AuditedProvider(Protocol):
         as_of: date,
         history_years: int = 5,
     ) -> tuple[FundamentalRecord, ...]: ...
-
-
-def _atomic_write(target: Path, content: str) -> None:
-    target.parent.mkdir(parents=True, exist_ok=True)
-    descriptor, temporary = tempfile.mkstemp(
-        dir=target.parent,
-        prefix=f".{target.name}.",
-        suffix=".tmp",
-    )
-    try:
-        with os.fdopen(descriptor, "w", encoding="utf-8", newline="") as stream:
-            stream.write(content)
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(temporary, target)
-    except BaseException:
-        try:
-            os.unlink(temporary)
-        except FileNotFoundError:
-            pass
-        raise
 
 
 def _ranked_security_ids(run: FunnelRun) -> tuple[str, ...]:
@@ -241,13 +219,13 @@ def run_opportunities(arguments: list[str]) -> None:
         json_path = output / "opportunities.json"
         json_checksum_path = output / "opportunities.json.sha256"
         markdown_path = output / "opportunities.md"
-        json_document = opportunity_report_json(report)
-        _atomic_write(json_path, json_document)
-        _atomic_write(
+        json_document = opportunity_report_json(report).encode()
+        atomic_write(json_path, json_document)
+        atomic_write(
             json_checksum_path,
-            f"{hashlib.sha256(json_document.encode()).hexdigest()}  {json_path.name}\n",
+            f"{hashlib.sha256(json_document).hexdigest()}  {json_path.name}\n".encode(),
         )
-        _atomic_write(markdown_path, opportunity_report_markdown(report))
+        atomic_write(markdown_path, opportunity_report_markdown(report).encode())
     except _COMMAND_ERRORS as exc:
         parser.error(str(exc))
 

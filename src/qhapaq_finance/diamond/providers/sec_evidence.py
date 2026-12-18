@@ -2,14 +2,13 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
-import tempfile
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Protocol
 
+from qhapaq_finance.diamond.atomic_file import atomic_write
 from qhapaq_finance.diamond.cache import DiamondCache, DiamondCacheError
 from qhapaq_finance.diamond.canonical_json import (
     canonical_json_bytes,
@@ -443,7 +442,7 @@ class SecEvidenceStore:
         latest_date, latest_accession = _latest_filing(facts)
         blob_name = f"{payload_sha256}.json"
 
-        self._atomic_write(
+        atomic_write(
             self.root / "blobs" / blob_name,
             content,
         )
@@ -613,29 +612,7 @@ class SecEvidenceStore:
             "blob_name": manifest.blob_name,
         }
 
-        self._atomic_write(
+        atomic_write(
             self._manifest_path(manifest.request_identity),
             canonical_json_bytes(document) + b"\n",
         )
-
-    @staticmethod
-    def _atomic_write(target: Path, content: bytes) -> None:
-        target.parent.mkdir(parents=True, exist_ok=True)
-
-        fd, temporary = tempfile.mkstemp(
-            dir=target.parent,
-            prefix=f".{target.name}.",
-            suffix=".tmp",
-        )
-        try:
-            with os.fdopen(fd, "wb") as stream:
-                stream.write(content)
-                stream.flush()
-                os.fsync(stream.fileno())
-            os.replace(temporary, target)
-        except BaseException:
-            try:
-                os.unlink(temporary)
-            except FileNotFoundError:
-                pass
-            raise

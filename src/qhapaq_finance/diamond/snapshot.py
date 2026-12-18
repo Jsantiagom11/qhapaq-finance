@@ -15,6 +15,7 @@ from qhapaq_finance.candidate_set import (
     SnapshotStatus,
 )
 
+from .atomic_file import atomic_write
 from .canonical_json import canonical_json_bytes, sha256_canonical_json
 from .funnel import FunnelRun
 
@@ -234,27 +235,6 @@ def _run_state(
         tuple(ranked_ids),
         coverage,
     )
-
-
-def _atomic_write(target: Path, content: bytes) -> None:
-    target.parent.mkdir(parents=True, exist_ok=True)
-    descriptor, temporary = tempfile.mkstemp(
-        dir=target.parent,
-        prefix=f".{target.name}.",
-        suffix=".tmp",
-    )
-    try:
-        with os.fdopen(descriptor, "wb") as stream:
-            stream.write(content)
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(temporary, target)
-    except BaseException:
-        try:
-            os.unlink(temporary)
-        except FileNotFoundError:
-            pass
-        raise
 
 
 def _copy_verified(source: Path, target: Path) -> SnapshotFile:
@@ -487,7 +467,7 @@ def finalize_snapshot(
         ranked_order_sha256=staged.ranked_order_sha256,
     )
     manifest_path = staged.root / MANIFEST_NAME
-    _atomic_write(
+    atomic_write(
         manifest_path,
         canonical_json_bytes(_manifest_document(manifest)) + b"\n",
     )
