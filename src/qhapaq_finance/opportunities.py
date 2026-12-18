@@ -11,7 +11,6 @@ from types import MappingProxyType
 from typing import Any, cast
 
 from qhapaq_finance.candidate_set import (
-    CandidateSet,
     DiamondTopNPolicy,
     SnapshotStatus,
     build_candidate_set,
@@ -147,35 +146,6 @@ _FEATURE_EVIDENCE_METRICS: dict[str, tuple[str, ...]] = {
         "marketable_securities",
     ),
 }
-
-
-def _candidate_set_dict(candidate_set: CandidateSet) -> dict[str, object]:
-    return {
-        "candidate_set_id": candidate_set.candidate_set_id,
-        "snapshot": {
-            "snapshot_id": candidate_set.snapshot.snapshot_id,
-            "dataset_identity": candidate_set.snapshot.dataset_identity,
-            "universe_id": candidate_set.snapshot.universe_id,
-            "cutoff": candidate_set.snapshot.cutoff.isoformat(),
-            "status": candidate_set.snapshot.status.value,
-        },
-        "policy": {
-            "kind": "DIAMOND_TOP_N",
-            "limit": candidate_set.policy.limit,
-        },
-        "candidates": [
-            {
-                "security": {
-                    "ticker": item.security.ticker,
-                    "security_id": item.security.security_id,
-                    "issuer_id": item.security.issuer_id,
-                },
-                "diamond_rank": item.diamond_rank,
-                "selection_order": item.selection_order,
-            }
-            for item in candidate_set.candidates
-        ],
-    }
 
 
 def _rankable_results(funnel: FunnelRun) -> tuple[DiamondResult, ...]:
@@ -582,7 +552,7 @@ def build_opportunity_report(
             "counts_are_nonexclusive": True,
             "reason_counts": reason_counts,
         },
-        "candidate_set": _candidate_set_dict(candidate_set),
+        "candidate_set": candidate_set.to_dict(),
         "opportunities": opportunities,
         "blocked_companies": blocked,
         "global_limitations": [

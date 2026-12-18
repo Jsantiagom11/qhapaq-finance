@@ -146,6 +146,10 @@ class CandidateSet:
         object.__setattr__(self, "candidates", candidates)
         object.__setattr__(self, "candidate_set_id", candidate_set_identity(self))
 
+    def to_dict(self) -> dict[str, object]:
+        """Return the report representation with its verified identity."""
+        return {"candidate_set_id": self.candidate_set_id, **_selection_payload(self)}
+
     @property
     def dataset_identity(self) -> str:
         return self.snapshot.dataset_identity
@@ -168,10 +172,8 @@ class CandidateSet:
             raise CandidateSetError("SNAPSHOT_NOT_COMPLETE")
 
 
-def _candidate_set_payload(candidate_set: CandidateSet) -> dict[str, object]:
+def _selection_payload(candidate_set: CandidateSet) -> dict[str, object]:
     return {
-        "schema_version": CANDIDATE_SET_SCHEMA_VERSION,
-        "canonicalizer_version": CANDIDATE_SET_CANONICALIZER_VERSION,
         "snapshot": {
             "snapshot_id": candidate_set.snapshot.snapshot_id,
             "dataset_identity": candidate_set.snapshot.dataset_identity,
@@ -200,7 +202,13 @@ def _candidate_set_payload(candidate_set: CandidateSet) -> dict[str, object]:
 
 def candidate_set_identity(candidate_set: CandidateSet) -> str:
     """Recompute the canonical identity of a CandidateSet."""
-    return sha256_canonical_json(_candidate_set_payload(candidate_set))
+    return sha256_canonical_json(
+        {
+            "schema_version": CANDIDATE_SET_SCHEMA_VERSION,
+            "canonicalizer_version": CANDIDATE_SET_CANONICALIZER_VERSION,
+            **_selection_payload(candidate_set),
+        }
+    )
 
 
 def build_candidate_set(
