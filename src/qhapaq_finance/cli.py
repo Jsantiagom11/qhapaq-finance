@@ -8,16 +8,16 @@ from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import cast
 
-from .analysis import (
+lazy from .analysis import (
     AnalysisOrchestrator,
     AnalysisProgressEvent,
     AnalysisProgressKind,
 )
-from .analysis_render import AnalysisRenderOptions, render_analysis
-from .backtest import run_backtest
-from .company_resolver import CompanyResolver
-from .config import ResearchConfig
-from .dashboard import (
+lazy from .analysis_render import AnalysisRenderOptions, render_analysis
+lazy from .backtest import run_backtest
+lazy from .company_resolver import CompanyResolver
+lazy from .config import ResearchConfig
+lazy from .dashboard import (
     build_company_artifact,
     build_universe_artifact,
     canonical_json,
@@ -25,9 +25,16 @@ from .dashboard import (
     render_universe_dashboard,
     write_artifacts,
 )
-from .data import download_adjusted_close, file_sha256
-from .expectations import ReverseDcfInputs, solve_implied_fcf_growth
-from .market import (
+lazy from .data import download_adjusted_close, file_sha256
+lazy from .diamond.cli import (
+    funnel_command,
+    inspect_command,
+    provider_benchmark_command,
+    screen_command,
+)
+lazy from .executive.cli import shortlist_command
+lazy from .expectations import ReverseDcfInputs, solve_implied_fcf_growth
+lazy from .market import (
     FreshnessPolicy,
     classify_freshness,
     fetch_yfinance_snapshot,
@@ -35,21 +42,22 @@ from .market import (
     snapshot_age,
     write_market_snapshot,
 )
-from .one import build_one_model, render_one_html
-from .research import load_research_record
-from .research_report import render_research_report
-from .research_result import (
+lazy from .one import build_one_model, render_one_html
+lazy from .opportunities_cli import run_opportunities, run_opportunity
+lazy from .research import load_research_record
+lazy from .research_report import render_research_report
+lazy from .research_result import (
     agent_projection,
     build_canonical_research_result,
     canonical_research_json,
 )
-from .sec_acquisition import fetch_to_staging
-from .sec_client import SecClient
-from .sec_config import SecConfig
-from .sec_history import plan_historical_filings
-from .tearsheet import build_tearsheet_model, png_dimensions, render_tearsheet
-from .universe import DomainRegistry, UniverseError, issuer_batch_plan, load_universe
-from .valuation import ResearchResult, analyze_case, load_fixture_case
+lazy from .sec_acquisition import fetch_to_staging
+lazy from .sec_client import SecClient
+lazy from .sec_config import SecConfig
+lazy from .sec_history import plan_historical_filings
+lazy from .tearsheet import build_tearsheet_model, png_dimensions, render_tearsheet
+lazy from .universe import DomainRegistry, UniverseError, issuer_batch_plan, load_universe
+lazy from .valuation import ResearchResult, analyze_case, load_fixture_case
 
 
 def _security(value: str) -> str:
@@ -716,32 +724,18 @@ def main(argv: list[str] | None = None) -> None:
     elif arguments and arguments[0] == "investigate":
         _investigate(arguments[1:])
     elif arguments and arguments[0] == "shortlist":
-        from .executive.cli import shortlist_command
-
         shortlist_command(arguments[1:])
     elif arguments and arguments[0] == "funnel":
-        from .diamond.cli import funnel_command
-
         funnel_command(arguments[1:])
     elif arguments and arguments[0] == "opportunities":
-        from .opportunities_cli import run_opportunities
-
         run_opportunities(arguments[1:])
     elif arguments and arguments[0] == "opportunity":
-        from .opportunities_cli import run_opportunity
-
         run_opportunity(arguments[1:])
     elif arguments and arguments[0] == "screen":
-        from .diamond.cli import screen_command
-
         screen_command(arguments[1:])
     elif arguments and arguments[0] == "inspect":
-        from .diamond.cli import inspect_command
-
         inspect_command(arguments[1:])
     elif arguments and arguments[0] == "provider-benchmark":
-        from .diamond.cli import provider_benchmark_command
-
         provider_benchmark_command(arguments[1:])
     elif arguments and arguments[0] == "reverse-dcf":
         _reverse_dcf(arguments[1:])
