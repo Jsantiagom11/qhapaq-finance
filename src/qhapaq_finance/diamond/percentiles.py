@@ -146,9 +146,11 @@ def compute_percentiles(
     policy: PercentilePolicy = DEFAULT_PERCENTILE_POLICY,
 ) -> dict[str, dict[str, PercentileResult]]:
     output: dict[str, dict[str, PercentileResult]] = {}
+    bounds_by_sample: dict[tuple[tuple[str, ...], str], tuple[float, float]] = {}
     for record in records:
         record_output: dict[str, PercentileResult] = {}
         context = resolve_peer_context(records, record, policy)
+        peer_tickers = tuple(peer.ticker for peer in context.records)
         for definition in definitions:
             original = values_by_ticker.get(record.ticker, {}).get(definition.name)
             diagnostics = list(context.diagnostics)
@@ -174,8 +176,7 @@ def compute_percentiles(
                 )
                 continue
             peer_values = [
-                values_by_ticker.get(peer.ticker, {}).get(definition.name)
-                for peer in context.records
+                values_by_ticker.get(ticker, {}).get(definition.name) for ticker in peer_tickers
             ]
             finite_values = tuple(
                 float(item)
@@ -203,7 +204,13 @@ def compute_percentiles(
                     tuple(sorted(set(diagnostics))),
                 )
                 continue
-            lower, upper = linear_winsor_bounds(finite_values, policy)
+            # Equal ordered peer membership and feature imply the same finite sample.
+            sample_key = (peer_tickers, definition.name)
+            bounds = bounds_by_sample.get(sample_key)
+            if bounds is None:
+                bounds = linear_winsor_bounds(finite_values, policy)
+                bounds_by_sample[sample_key] = bounds
+            lower, upper = bounds
             scored_sample = tuple(min(max(item, lower), upper) for item in finite_values)
             scored_target = min(max(float(original), lower), upper)
             percentile = empirical_percentile(scored_sample, scored_target, definition.direction)
