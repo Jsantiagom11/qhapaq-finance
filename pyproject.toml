@@ -7,7 +7,7 @@ name = "qhapaq-finance"
 version = "0.2.0"
 description = "Reproducible walk-forward research for a simple cross-sectional momentum strategy."
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = "==3.15.3"
 license = {text = "MIT"}
 authors = [{name = "Jorge Santiago"}]
 dependencies = [
@@ -35,14 +35,25 @@ packages = ["src/qhapaq_finance"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"
-markers = ["browser: requires an installed Playwright browser; excluded from normal unit tests"]
+markers = [
+    "fast: deterministic unit and contract tests with no external I/O",
+    "integration: deterministic cross-component tests using local immutable inputs",
+    "browser: requires an installed Playwright browser",
+    "socket: requires a local or remote network socket",
+    "live_data: requires mutable data from an external provider",
+]
 
 [tool.ruff]
 line-length = 100
-target-version = "py310"
+target-version = "py315"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B"]
+# StrEnum would change the string representation of existing enums.
+ignore = ["UP042"]
+
+[tool.mypy]
+python_version = "3.15"
 
 [[tool.mypy.overrides]]
 module = ["yfinance", "yfinance.*"]

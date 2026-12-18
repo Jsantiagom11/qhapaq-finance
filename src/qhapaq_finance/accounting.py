@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, timedelta
 from enum import Enum
 from typing import TYPE_CHECKING
@@ -28,11 +28,67 @@ from .financial_temporal import TTMWindow
 
 if TYPE_CHECKING:
     from .analysis import CompanyIdentity
+    from .financial_canonicalization import RawFact, SemanticEvidence
     from .local_sec_corpus import LocalSecCorpus
+    from .operating_working_capital import OWCCertification, OWCPolicy
 
 
 class AccountingError(ValueError):
     """Raised when evidence cannot support a normalized accounting input."""
+
+
+class AccountingEvidenceGapKind(str, Enum):
+    """Stable causes for SEC evidence that cannot yet satisfy accounting."""
+
+    MISSING_STANDARD_CONCEPT = "MISSING_STANDARD_CONCEPT"
+    STANDARD_CONCEPT_COVERAGE_GAP = "STANDARD_CONCEPT_COVERAGE_GAP"
+    REQUIRED_COMPONENT_MISSING = "REQUIRED_COMPONENT_MISSING"
+    PERIOD_COVERAGE_GAP = "PERIOD_COVERAGE_GAP"
+
+
+class AccountingEvidenceGap(AccountingError):
+    """A typed accounting-evidence gap that filing-native facts may repair."""
+
+    def __init__(
+        self,
+        kind: AccountingEvidenceGapKind,
+        metric_id: str,
+        *,
+        target_end: date | None = None,
+        detail: str | None = None,
+        required_accession: str | None = None,
+    ) -> None:
+        super().__init__(f"{kind.value}: {metric_id}")
+        self.kind = kind
+        self.metric_id = metric_id
+        self.target_end = target_end
+        self.detail = detail
+        self.required_accession = required_accession
+
+
+class AccountingEvidenceFailureKind(str, Enum):
+    """Stable fail-closed causes from SEC accounting promotion."""
+
+    AMBIGUOUS_CONTEXT = "AMBIGUOUS_CONTEXT"
+    CANONICAL_INVARIANT = "CANONICAL_INVARIANT"
+
+
+class AccountingEvidenceFailure(AccountingError):
+    """A typed accounting failure that filing-native evidence must not repair."""
+
+    def __init__(
+        self,
+        kind: AccountingEvidenceFailureKind,
+        metric_id: str,
+        *,
+        target_end: date | None = None,
+        detail: str | None = None,
+    ) -> None:
+        super().__init__(f"{kind.value}: {metric_id}")
+        self.kind = kind
+        self.metric_id = metric_id
+        self.target_end = target_end
+        self.detail = detail
 
 
 class DataState(str, Enum):
@@ -160,6 +216,7 @@ class AccountingEvidenceSpec:
     invested_capital_opening_components: tuple[tuple[str, tuple[str, ...]], ...] = ()
     invested_capital_closing_components: tuple[tuple[str, tuple[str, ...]], ...] = ()
     legacy_invested_capital_adapter: bool = False
+    working_capital_certification: OWCCertification | None = None
 
 
 _GENERIC_IC_OPENING_COMPONENTS = (
@@ -200,7 +257,7 @@ _GENERIC_IC_METRIC_IDS = frozenset(
 
 
 def accounting_evidence_spec_from_promoted_facts(
-    facts: Mapping[str, FinancialFact],
+    facts: Mapping[str, FinancialFact | DerivedFact],
 ) -> AccountingEvidenceSpec:
     """Build the accounting contract from canonical promoted evidence."""
     from .financial_promotion import ACCOUNTING_EVIDENCE_POLICY_FIELDS
@@ -257,27 +314,261 @@ def accounting_evidence_spec_from_promoted_facts(
 
 
 def promote_local_sec_accounting_evidence(
-    corpus: LocalSecCorpus, identity: CompanyIdentity
-) -> tuple[dict[str, FinancialFact], AccountingEvidenceSpec]:
+    corpus: LocalSecCorpus, identity: CompanyIdentity, *, cutoff: date | None = None
+) -> tuple[dict[str, FinancialFact | DerivedFact], AccountingEvidenceSpec]:
     """Promote validated local SEC evidence into the generic accounting contract."""
 
     from .financial_canonicalization import extract_company_facts
-    from .financial_promotion import (
-        FinancialPromotionError,
-        MultiPeriodFinancialPromoter,
-        accounting_evidence_policies,
-        validate_accounting_evidence_policy_coverage,
-    )
+    from .sec_canonical_gate import reconcile_source_observations
 
     evidence = corpus.evidence(identity)
     raw_facts = extract_company_facts(
         evidence.companyfacts,
         source_identity=evidence.companyfacts_identity,
+        as_of=cutoff,
     )
+    attempted: set[tuple[str, date]] = set()
+    while True:
+        try:
+            return promote_sec_accounting_evidence(raw_facts)
+        except AccountingEvidenceGap as exc:
+            if exc.required_accession is None or exc.target_end is None:
+                raise
+            target = (exc.required_accession, exc.target_end)
+            if target in attempted:
+                raise
+            attempted.add(target)
+            native = corpus.debt_precision_facts(
+                identity, evidence, raw_facts, *target, cutoff=cutoff
+            )
+            if not native:
+                raise
+            reconciled = reconcile_source_observations((*raw_facts, *native))
+            if reconciled is None:
+                raise AccountingEvidenceFailure(
+                    AccountingEvidenceFailureKind.AMBIGUOUS_CONTEXT,
+                    exc.metric_id,
+                    target_end=exc.target_end,
+                    detail="conflicting native precision observations",
+                ) from exc
+            raw_facts = reconciled
+
+
+def promote_sec_accounting_evidence(
+    raw_facts: tuple[object, ...],
+    *,
+    semantic_extensions: Mapping[tuple[str, str], SemanticEvidence] | None = None,
+    working_capital_policy: OWCPolicy | None = None,
+    _working_capital_source_facts: tuple[RawFact, ...] | None = None,
+) -> tuple[dict[str, FinancialFact | DerivedFact], AccountingEvidenceSpec]:
+    """Promote already-validated SEC raw facts into the accounting contract."""
+
+    from .financial_canonicalization import (
+        INITIAL_METRIC_SPECS,
+        MetricSpec,
+        RawFact,
+    )
+    from .financial_canonicalization import (
+        PeriodKind as CanonicalPeriodKind,
+    )
+    from .financial_promotion import (
+        FinancialPromotionError,
+        FinancialPromotionFailureKind,
+        MetricPromotionPolicy,
+        MultiPeriodFinancialPromoter,
+        PromotionStrategy,
+        accounting_evidence_policies,
+        validate_accounting_evidence_policy_coverage,
+    )
+
+    if any(not isinstance(fact, RawFact) for fact in raw_facts):
+        raise AccountingError("SEC accounting evidence requires RawFact values")
+    typed_facts = tuple(fact for fact in raw_facts if isinstance(fact, RawFact))
+    if working_capital_policy is not None:
+        typed_facts = tuple(
+            fact for fact in typed_facts if fact.filing_date <= working_capital_policy.cutoff
+        )
+
+    def policy_period_kind(
+        policy: MetricPromotionPolicy,
+    ) -> CanonicalPeriodKind | None:
+        if policy.strategy in {
+            PromotionStrategy.DIRECT_INSTANT,
+            PromotionStrategy.COMPOSITE_INSTANT,
+            PromotionStrategy.DERIVED_INSTANT,
+        }:
+            return CanonicalPeriodKind.INSTANT
+        if policy.strategy in {
+            PromotionStrategy.DIRECT_DURATION,
+            PromotionStrategy.TTM_DURATION,
+            PromotionStrategy.COMPOSITE_DURATION,
+        }:
+            return CanonicalPeriodKind.DURATION
+        return None
+
+    def semantic_targets(
+        policies: tuple[MetricPromotionPolicy, ...],
+        metric_id: str,
+    ) -> tuple[tuple[str, str, str, CanonicalPeriodKind], ...]:
+        result: set[tuple[str, str, str, CanonicalPeriodKind]] = set()
+
+        def visit(policy: MetricPromotionPolicy) -> None:
+            kind = policy_period_kind(policy)
+            if policy.metric_id == metric_id and kind is not None and len(policy.concepts) == 1:
+                result.add(
+                    (
+                        policy.taxonomy,
+                        policy.concepts[0],
+                        policy.unit,
+                        kind,
+                    )
+                )
+            for nested in policy.dependencies + policy.alternatives:
+                visit(nested)
+
+        for policy in policies:
+            visit(policy)
+
+        return tuple(sorted(result, key=lambda item: (item[0], item[1], item[2], item[3].value)))
+
+    def materialize_semantic_extensions(
+        facts: tuple[RawFact, ...],
+        policies: tuple[MetricPromotionPolicy, ...],
+    ) -> tuple[RawFact, ...]:
+        if not semantic_extensions:
+            return facts
+
+        materialized = list(facts)
+
+        for fact in facts:
+            semantic = semantic_extensions.get((fact.taxonomy, fact.concept))
+            if semantic is None:
+                continue
+
+            expected_qname = f"{fact.taxonomy}:{fact.concept}"
+            if semantic.concept.qname != expected_qname:
+                raise AccountingEvidenceFailure(
+                    AccountingEvidenceFailureKind.CANONICAL_INVARIANT,
+                    semantic.target_metric,
+                )
+
+            targets = semantic_targets(policies, semantic.target_metric)
+            if not targets:
+                raise AccountingEvidenceFailure(
+                    AccountingEvidenceFailureKind.CANONICAL_INVARIANT,
+                    semantic.target_metric,
+                )
+
+            presentation_parents = {
+                arc.parent
+                for arc in semantic.relationships.presentations
+                if arc.child == semantic.concept.qname
+            }
+            calculation_parents = {
+                arc.parent
+                for arc in semantic.relationships.calculations
+                if arc.child == semantic.concept.qname and arc.period_compatible
+            }
+            structural_parents = presentation_parents & calculation_parents
+
+            candidates = tuple(
+                target for target in targets if f"{target[0]}:{target[1]}" in structural_parents
+            )
+
+            if not candidates:
+                # Verified metric-level evidence can use its declared standard representation.
+                canonical_targets = {
+                    (spec.standard_taxonomy, spec.standard_concept, spec.unit, spec.period_kind)
+                    for spec in INITIAL_METRIC_SPECS
+                    if spec.metric == semantic.target_metric
+                }
+                candidates = (
+                    targets
+                    if len(targets) == 1
+                    else tuple(target for target in targets if target in canonical_targets)
+                )
+            if len(candidates) != 1:
+                raise AccountingEvidenceFailure(
+                    AccountingEvidenceFailureKind.CANONICAL_INVARIANT,
+                    semantic.target_metric,
+                )
+
+            taxonomy, concept, unit, period_kind = candidates[0]
+
+            spec = MetricSpec(
+                metric=semantic.target_metric,
+                standard_taxonomy=taxonomy,
+                standard_concept=concept,
+                approved_aliases=(),
+                unit=unit,
+                period_kind=period_kind,
+            )
+            supported, _ = semantic.supports(spec)
+
+            if not supported or fact.unit != unit or fact.period_kind is not period_kind:
+                raise AccountingEvidenceFailure(
+                    AccountingEvidenceFailureKind.CANONICAL_INVARIANT,
+                    semantic.target_metric,
+                )
+
+            materialized.append(
+                replace(
+                    fact,
+                    taxonomy=taxonomy,
+                    concept=concept,
+                )
+            )
+
+        return tuple(materialized)
+
     promoter = MultiPeriodFinancialPromoter()
+
+    def accounting_error(
+        exc: FinancialPromotionError, policy: MetricPromotionPolicy
+    ) -> AccountingEvidenceGap | AccountingEvidenceFailure:
+        recoverable = {
+            FinancialPromotionFailureKind.MISSING_STANDARD_CONCEPT: (
+                AccountingEvidenceGapKind.MISSING_STANDARD_CONCEPT
+            ),
+            FinancialPromotionFailureKind.STANDARD_CONCEPT_COVERAGE_GAP: (
+                AccountingEvidenceGapKind.STANDARD_CONCEPT_COVERAGE_GAP
+            ),
+            FinancialPromotionFailureKind.REQUIRED_COMPONENT_MISSING: (
+                AccountingEvidenceGapKind.REQUIRED_COMPONENT_MISSING
+            ),
+            FinancialPromotionFailureKind.PERIOD_COVERAGE_GAP: (
+                AccountingEvidenceGapKind.PERIOD_COVERAGE_GAP
+            ),
+        }.get(exc.kind)
+        if recoverable is not None:
+            return AccountingEvidenceGap(
+                recoverable,
+                policy.metric_id,
+                target_end=policy.target_end,
+                detail=str(exc),
+                required_accession=exc.required_accession,
+            )
+        failure = (
+            AccountingEvidenceFailureKind.AMBIGUOUS_CONTEXT
+            if exc.kind is FinancialPromotionFailureKind.AMBIGUOUS_CONTEXT
+            else AccountingEvidenceFailureKind.CANONICAL_INVARIANT
+        )
+        return AccountingEvidenceFailure(
+            failure, policy.metric_id, target_end=policy.target_end, detail=str(exc)
+        )
+
+    def promote_required(policy: MetricPromotionPolicy) -> FinancialFact | DerivedFact:
+        try:
+            return promoter.promote(typed_facts, policy=policy)
+        except FinancialPromotionError as exc:
+            raise accounting_error(exc, policy) from exc
 
     # Revenue defines the actual TTM accounting window.
     bootstrap_policies = accounting_evidence_policies()
+    typed_facts = materialize_semantic_extensions(
+        typed_facts,
+        bootstrap_policies,
+    )
     revenue_policy = next(
         (policy for policy in bootstrap_policies if policy.metric_id == "revenue"),
         None,
@@ -285,7 +576,7 @@ def promote_local_sec_accounting_evidence(
     if revenue_policy is None:
         raise AccountingError("revenue promotion policy is missing")
 
-    revenue = promoter.promote(raw_facts, policy=revenue_policy)
+    revenue = promote_required(revenue_policy)
     if revenue.period_start is None:
         raise AccountingError("promoted revenue has no TTM period start")
 
@@ -304,12 +595,25 @@ def promote_local_sec_accounting_evidence(
         "net_operating_assets_closing",
     }
 
+    certification = None
+    promoted: dict[str, FinancialFact | DerivedFact] = {}
+    if working_capital_policy is not None:
+        from .operating_working_capital import OWC_METRICS, certify_operating_working_capital
+
+        certification = certify_operating_working_capital(
+            typed_facts if _working_capital_source_facts is None else _working_capital_source_facts,
+            working_capital_policy,
+            opening_end=opening_end,
+            closing_end=closing_end,
+            unit=revenue.unit,
+            semantic_extensions=semantic_extensions,
+        )
+        promoted.update(zip(OWC_METRICS, certification.facts, strict=True))
+
     # Everything used by FCFF / capital structure remains mandatory.
-    promoted = {
-        policy.metric_id: promoter.promote(raw_facts, policy=policy)
-        for policy in policies
-        if policy.metric_id in required - noa_ids
-    }
+    for policy in policies:
+        if policy.metric_id in required - noa_ids and policy.metric_id not in promoted:
+            promoted[policy.metric_id] = promote_required(policy)
 
     # Invested capital is an optional analytical extension, but only as a
     # temporally homogeneous opening/closing pair.
@@ -319,7 +623,7 @@ def promote_local_sec_accounting_evidence(
 
     try:
         promoted_noa = {
-            metric_id: promoter.promote(raw_facts, policy=noa_policies[metric_id])
+            metric_id: promoter.promote(typed_facts, policy=noa_policies[metric_id])
             for metric_id in noa_ids
         }
     except FinancialPromotionError:
@@ -335,14 +639,22 @@ def promote_local_sec_accounting_evidence(
     if set(component_policies) != _GENERIC_IC_METRIC_IDS:
         raise AccountingError("invested-capital component promotion policies are incomplete")
     for metric_id, policy in component_policies.items():
+        if metric_id in promoted:
+            continue
         try:
-            promoted[metric_id] = promoter.promote(raw_facts, policy=policy)
-        except FinancialPromotionError:
+            promoted[metric_id] = promoter.promote(typed_facts, policy=policy)
+        except FinancialPromotionError as exc:
+            if policy.derivation == "book_debt" and (
+                exc.required_accession is not None
+                or exc.kind is FinancialPromotionFailureKind.AMBIGUOUS_CONTEXT
+            ):
+                raise accounting_error(exc, policy) from exc
             # A policy records unavailable evidence as missing at the component
             # boundary; it never fabricates a reported numeric zero.
             continue
 
-    return promoted, accounting_evidence_spec_from_promoted_facts(promoted)
+    spec = accounting_evidence_spec_from_promoted_facts(promoted)
+    return promoted, replace(spec, working_capital_certification=certification)
 
 
 class InvestedCapitalPair(BaseModel):
@@ -667,6 +979,12 @@ class AccountingSnapshot:
     valuation_shares: float | None
     valuation_share_basis: str
     source_lineage: tuple[str, ...]
+    working_capital_certification: OWCCertification | None = None
+
+    @property
+    def working_capital_version(self) -> str:
+        certification = self.working_capital_certification
+        return "legacy" if certification is None else certification.policy.version
 
     def __post_init__(self) -> None:
         """Defend the canonical cash-use contract at the accounting boundary."""
@@ -726,6 +1044,18 @@ def _ttm(
             promoted = facts[spec.annual]
             if isinstance(promoted, DerivedFact):
                 return promoted
+            if promoted.period_kind is not PeriodKind.DURATION or promoted.period_start is None:
+                raise AccountingError(f"{name} canonical promoted input must be a duration fact")
+            return DerivedFact(
+                id=f"ttm_{name}",
+                concept=promoted.concept,
+                value=promoted.value,
+                unit=promoted.unit,
+                inputs=(promoted.id,),
+                formula="canonical promoted duration fact",
+                period_start=promoted.period_start,
+                period_end=promoted.period_end,
+            )
         annual = facts[spec.annual]
         prior_ytd = facts[spec.prior_ytd]
         current_ytd = facts[spec.current_ytd]
@@ -1067,6 +1397,20 @@ def normalize_accounting_snapshot(
                 build_bottom_up_invested_capital(closing_end, closing_components),
             ),
         )
+    certification = spec.working_capital_certification
+    if certification is not None:
+        balances = (
+            spec.operating_nwc_opening_assets,
+            spec.operating_nwc_opening_liabilities,
+            spec.operating_nwc_closing_assets,
+            spec.operating_nwc_closing_liabilities,
+        )
+        if any(
+            len(ids) != 1 or facts[ids[0]] != certified
+            for ids, certified in zip(balances, certification.facts, strict=True)
+        ):
+            raise AccountingError("working capital inputs differ from the certified balances")
+
     cash, cash_end, cash_unit = _instant_sum(facts, spec.cash, "cash")
     securities, securities_end, securities_unit = _instant_sum(
         facts, spec.marketable_securities, "marketable securities"
@@ -1135,4 +1479,5 @@ def normalize_accounting_snapshot(
         valuation_shares=shares,
         valuation_share_basis=spec.valuation_share_basis,
         source_lineage=lineage,
+        working_capital_certification=certification,
     )

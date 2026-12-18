@@ -15,7 +15,7 @@ import json
 import threading
 from collections.abc import Iterator
 from dataclasses import asdict, dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -160,7 +160,7 @@ def run_visual_audit(ticker: str, output_root: Path = Path("output/visual-audit"
         raise RuntimeError(
             "Visual QA requires the optional extra. Run: uv sync --extra visual"
         ) from exc
-    ticker, run_id = ticker.upper(), datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    ticker, run_id = ticker.upper(), datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
     destination = output_root / ticker.lower() / run_id
     destination.mkdir(parents=True, exist_ok=False)
     dashboard = render_company_dashboard(
@@ -197,7 +197,7 @@ def run_visual_audit(ticker: str, output_root: Path = Path("output/visual-audit"
             browser.close()
     metadata = {
         "ticker": ticker,
-        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "generated_at": datetime.now(UTC).isoformat(),
         "dashboard_artifact": dashboard.name,
         "browser_engine": "webkit",
         "browser_version": version,

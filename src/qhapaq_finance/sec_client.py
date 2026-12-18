@@ -10,7 +10,7 @@ import zlib
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from http.client import HTTPConnection, HTTPSConnection
 from typing import Any, Protocol
@@ -245,16 +245,29 @@ class SecClient:
         self._transport = transport
         self._sleep = sleep
         self._clock = clock
-        self._wall_clock = wall_clock or (lambda: datetime.now(timezone.utc))
+        self._wall_clock = wall_clock or (lambda: datetime.now(UTC))
         self._rate_limiter = _process_rate_limiter(config.max_rps, clock, sleep)
 
-    def get(self, url: str) -> SecResponse:
+    def get(
+        self,
+        url: str,
+        *,
+        request_headers: Mapping[str, str] | None = None,
+        accepted_statuses: frozenset[int] = frozenset(),
+    ) -> SecResponse:
         """Fetch ``url``, retrying only throttling and transient server failures."""
+        headers = dict(self.config.headers)
+        if request_headers is not None:
+            headers.update(request_headers)
+
         for attempt in range(self.max_retries + 1):
             try:
                 with self._rate_limiter.request_slot():
                     response = self._transport(
-                        url, self.config.headers, self.connect_timeout, self.read_timeout
+                        url,
+                        headers,
+                        self.connect_timeout,
+                        self.read_timeout,
                     )
             except OSError:
                 if attempt == self.max_retries:
@@ -262,7 +275,7 @@ class SecClient:
                 self._sleep(self._backoff_delay(attempt))
                 continue
 
-            if 200 <= response.status_code < 300:
+            if 200 <= response.status_code < 300 or response.status_code in accepted_statuses:
                 return response
             if not self._is_retryable(response.status_code) or attempt == self.max_retries:
                 raise SecHttpError(response.status_code, url, response.content)
@@ -298,8 +311,8 @@ def _retry_after_seconds(
     except ValueError:
         try:
             retry_at = parsedate_to_datetime(value)
-        except (TypeError, ValueError, IndexError):
+        except TypeError, ValueError, IndexError:
             return None
         if retry_at.tzinfo is None:
-            retry_at = retry_at.replace(tzinfo=timezone.utc)
+            retry_at = retry_at.replace(tzinfo=UTC)
         return max(0.0, retry_at.timestamp() - wall_clock().timestamp())

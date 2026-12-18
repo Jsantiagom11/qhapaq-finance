@@ -3,7 +3,7 @@
 import json
 import math
 from dataclasses import dataclass
-from datetime import date, datetime, timezone
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -684,9 +684,9 @@ def _relative_series_results(
     timestamps = result.get("timestamp", [])
     closes = result.get("indicators", {}).get("adjclose", [{}])[0].get("adjclose", [])
     points = sorted(
-        (datetime.fromtimestamp(t, tz=timezone.utc).date(), float(v))
+        (datetime.fromtimestamp(t, tz=UTC).date(), float(v))
         for t, v in zip(timestamps, closes, strict=False)
-        if v is not None and datetime.fromtimestamp(t, tz=timezone.utc).date() <= as_of
+        if v is not None and datetime.fromtimestamp(t, tz=UTC).date() <= as_of
     )
     if not points:
         return {

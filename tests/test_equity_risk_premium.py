@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import date, datetime, timezone
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 import pytest
@@ -13,7 +13,7 @@ from qhapaq_finance.equity_risk_premium import (
     load_cached_stern_erp_observations,
 )
 
-NOW = datetime(2026, 9, 15, tzinfo=timezone.utc)
+NOW = datetime(2026, 9, 15, tzinfo=UTC)
 
 
 def _observation(day: date = date(2026, 8, 31), value: float = 4.5) -> SternErpObservation:

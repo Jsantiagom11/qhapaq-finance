@@ -8,6 +8,7 @@ from datetime import date
 from enum import Enum
 from pathlib import Path
 
+from .accounting import AccountingSnapshot
 from .capital_cost import CapitalCostResult
 from .company_resolver import (
     CompanyResolver,
@@ -15,15 +16,39 @@ from .company_resolver import (
     ResolvedCompany,
     SymbolResolver,
 )
-from .evidence_orchestration import EvidencePlan, EvidencePlanner
+from .evidence_orchestration import EvidencePlan, EvidencePlanner, EvidenceState
+from .financial_canonicalization import RawFact, extract_company_facts
 from .market_inputs import MarketInput, MarketInputError, canonical_market_input
 from .research_result import (
     CanonicalResearchResult,
     ResearchResultError,
     build_canonical_research_result,
 )
+from .sec_canonical_gate import (
+    SecCanonicalGateState,
+    SecCanonicalReason,
+    evaluate_sec_canonical_gate,
+)
 from .sec_client import SecClient
 from .sec_config import SecConfig
+from .sec_corpus import export_sec_filing
+from .sec_evidence_provider import (
+    SecFilingDescriptor,
+    StructuredSecProvider,
+)
+from .sec_filing_plan import (
+    filing_fact_identities,
+    filing_requirement_context,
+    precision_filing,
+    select_filing_fallback,
+)
+from .sec_filing_xbrl import (
+    FilingNativeEvidence,
+    VerifiedFilingArtifacts,
+    debt_precision_observations,
+    parse_filing_native_evidence,
+    verify_filing_artifacts,
+)
 from .universe import DomainRegistry, UniverseError
 
 
@@ -44,6 +69,34 @@ class AnalysisStageState(str, Enum):
     READY = "READY"
     COMPLETED = "COMPLETED"
     BLOCKED = "BLOCKED"
+
+
+class AnalysisProgressKind(str, Enum):
+    """Presentation-neutral milestones emitted by analysis orchestration."""
+
+    RESOLUTION_STARTED = "RESOLUTION_STARTED"
+    FAST_PATH_ACQUISITION_STARTED = "FAST_PATH_ACQUISITION_STARTED"
+    FAST_PATH_ACQUISITION_COMPLETED = "FAST_PATH_ACQUISITION_COMPLETED"
+    CANONICAL_GATE_READY = "CANONICAL_GATE_READY"
+    CANONICAL_GATE_GAP = "CANONICAL_GATE_GAP"
+    FILING_FALLBACK_STARTED = "FILING_FALLBACK_STARTED"
+    FILING_FALLBACK_COMPLETED = "FILING_FALLBACK_COMPLETED"
+    CANONICALIZATION_COMPLETED = "CANONICALIZATION_COMPLETED"
+
+
+@dataclass(frozen=True)
+class AnalysisProgressEvent:
+    """One typed orchestration milestone with optional stable detail."""
+
+    kind: AnalysisProgressKind
+    detail: str | None = None
+
+
+@dataclass(frozen=True)
+class _SecRecoveryResult:
+    status: AnalysisStatus
+    snapshot: AccountingSnapshot | None
+    reason: str
 
 
 @dataclass(frozen=True)
@@ -150,12 +203,14 @@ class AnalysisOrchestrator:
         resolver: SymbolResolver | None = None,
         evidence_planner: EvidencePlanner | None = None,
         sec_client_factory: Callable[[], SecClient] | None = None,
+        progress_observer: Callable[[AnalysisProgressEvent], None] | None = None,
     ) -> None:
         self.root = Path(repository_root)
         self.registry = DomainRegistry(self.root)
         self.resolver = resolver or CompanyResolver(self.root)
         self.evidence_planner = evidence_planner or EvidencePlanner(self.root)
         self.sec_client_factory = sec_client_factory or self._sec_client_from_env
+        self.progress_observer = progress_observer
 
     def plan(self, ticker: str) -> AnalysisPlan:
         """Resolve identity and readiness without acquiring, valuing, or publishing."""
@@ -169,8 +224,18 @@ class AnalysisOrchestrator:
             )
         return self._plan_resolved(normalized, resolved)
 
-    def _plan_resolved(self, normalized: str, resolved: ResolvedCompany) -> AnalysisPlan:
+    def _plan_resolved(
+        self,
+        normalized: str,
+        resolved: ResolvedCompany,
+        *,
+        accounting_snapshot: AccountingSnapshot | None = None,
+        acquisition: AnalysisStage | None = None,
+    ) -> AnalysisPlan:
         """Plan from one already-resolved identity without repeating resolution."""
+        acquisition_stage = acquisition or AnalysisStage(
+            AnalysisStageState.NOT_REQUESTED, "automatic acquisition is disabled"
+        )
         try:
             security = self.registry.security(normalized)
         except UniverseError:
@@ -184,11 +249,29 @@ class AnalysisOrchestrator:
                 resolved.cik,
                 resolved.provenance.to_dict(),
             )
+            evidence_plan = self.evidence_planner.plan(identity)
+            snapshot = accounting_snapshot or self._generic_accounting_snapshot(identity)
+            if snapshot is not None:
+                market_blocked = AnalysisStage(
+                    AnalysisStageState.BLOCKED, "canonical market evidence is not available"
+                )
+                return AnalysisPlan(
+                    "analysis-plan-v1",
+                    AnalysisStatus.EVIDENCE_REQUIRED,
+                    identity,
+                    acquisition_stage,
+                    AnalysisStage(AnalysisStageState.COMPLETED),
+                    market_blocked,
+                    market_blocked,
+                    AnalysisStage(AnalysisStageState.NOT_REQUESTED, "publishing is not requested"),
+                    evidence_plan,
+                )
             return self._blocked_plan(
                 AnalysisStatus.EVIDENCE_REQUIRED,
                 identity,
                 "checksum-verified canonical evidence is not available",
-                self.evidence_planner.plan(identity),
+                evidence_plan,
+                acquisition=acquisition_stage,
             )
 
         issuer = self.registry.issuer_for(security.ticker)
@@ -211,7 +294,7 @@ class AnalysisOrchestrator:
             else None,
         )
         if research.get("kind") != "evidence-backed":
-            snapshot = self._generic_accounting_snapshot(identity)
+            snapshot = accounting_snapshot or self._generic_accounting_snapshot(identity)
             if snapshot is not None:
                 market_as_of = self._research_as_of(research)
                 market_input = self._canonical_market_input(
@@ -225,9 +308,7 @@ class AnalysisOrchestrator:
                         "analysis-plan-v1",
                         AnalysisStatus.EVIDENCE_REQUIRED,
                         identity,
-                        AnalysisStage(
-                            AnalysisStageState.NOT_REQUESTED, "automatic acquisition is disabled"
-                        ),
+                        acquisition_stage,
                         AnalysisStage(AnalysisStageState.COMPLETED),
                         market_blocked,
                         market_blocked,
@@ -248,10 +329,7 @@ class AnalysisOrchestrator:
                         "analysis-plan-v1",
                         AnalysisStatus.READY,
                         identity,
-                        AnalysisStage(
-                            AnalysisStageState.NOT_REQUESTED,
-                            "automatic acquisition is disabled",
-                        ),
+                        acquisition_stage,
                         ready,
                         ready,
                         ready,
@@ -268,9 +346,7 @@ class AnalysisOrchestrator:
                     "analysis-plan-v1",
                     AnalysisStatus.EVIDENCE_REQUIRED,
                     identity,
-                    AnalysisStage(
-                        AnalysisStageState.NOT_REQUESTED, "automatic acquisition is disabled"
-                    ),
+                    acquisition_stage,
                     AnalysisStage(AnalysisStageState.COMPLETED),
                     AnalysisStage(AnalysisStageState.COMPLETED),
                     AnalysisStage(
@@ -287,6 +363,7 @@ class AnalysisOrchestrator:
                 identity,
                 "checksum-verified canonical evidence is not available",
                 evidence_plan,
+                acquisition=acquisition_stage,
             )
         if not capability.deterministic_research_ready:
             return self._blocked_plan(
@@ -294,13 +371,14 @@ class AnalysisOrchestrator:
                 identity,
                 "validated evidence and model requirements are not ready",
                 evidence_plan,
+                acquisition=acquisition_stage,
             )
         ready = AnalysisStage(AnalysisStageState.READY)
         return AnalysisPlan(
             "analysis-plan-v1",
             AnalysisStatus.READY,
             identity,
-            AnalysisStage(AnalysisStageState.NOT_REQUESTED, "automatic acquisition is disabled"),
+            acquisition_stage,
             ready,
             ready,
             ready,
@@ -311,6 +389,7 @@ class AnalysisOrchestrator:
     def analyze(self, ticker: str) -> AnalysisResult:
         """Resolve offline-first, refreshing the authoritative reference at most once."""
         normalized = ticker.strip().upper()
+        self._emit(AnalysisProgressKind.RESOLUTION_STARTED, normalized)
         try:
             resolved = self.resolver.resolve(normalized)
         except Exception:
@@ -347,17 +426,39 @@ class AnalysisOrchestrator:
                 )
 
         plan = self._plan_resolved(normalized, resolved)
+        acquired_snapshot: AccountingSnapshot | None = None
         if plan.status is not AnalysisStatus.READY:
-            return AnalysisResult("analysis-result-v1", plan.status, plan, None)
+            if not self._requires_sec_acquisition(plan):
+                return AnalysisResult("analysis-result-v1", plan.status, plan, None)
+            recovery = self._recover_sec_evidence(plan.identity)
+            if recovery.status is not AnalysisStatus.READY or recovery.snapshot is None:
+                terminal = self._post_acquisition_plan(
+                    plan,
+                    recovery.status,
+                    recovery.reason,
+                )
+                return AnalysisResult("analysis-result-v1", recovery.status, terminal, None)
+            acquired_snapshot = recovery.snapshot
+            plan = self._plan_resolved(
+                normalized,
+                resolved,
+                accounting_snapshot=acquired_snapshot,
+                acquisition=AnalysisStage(AnalysisStageState.COMPLETED, recovery.reason),
+            )
+            if plan.status is not AnalysisStatus.READY:
+                return AnalysisResult("analysis-result-v1", plan.status, plan, None)
         try:
             if plan.market_input is not None and plan.market_research_as_of is not None:
-                canonical = self._generic_canonical_result(plan)
+                canonical = self._generic_canonical_result(
+                    plan,
+                    accounting_snapshot=acquired_snapshot,
+                )
             else:
                 canonical = build_canonical_research_result(
                     plan.identity.ticker,
                     self.root,
                 )
-        except (ResearchResultError, UniverseError, ValueError, OSError):
+        except ResearchResultError, UniverseError, ValueError, OSError:
             blocked = self._blocked_plan(
                 AnalysisStatus.BLOCKED,
                 plan.identity,
@@ -376,6 +477,212 @@ class AnalysisOrchestrator:
             plan.evidence_plan,
         )
         return AnalysisResult("analysis-result-v1", AnalysisStatus.COMPLETED, completed, canonical)
+
+    def _requires_sec_acquisition(self, plan: AnalysisPlan) -> bool:
+        """Return whether the offline plan exposes an acquisition-eligible SEC gap."""
+        if (
+            plan.status is not AnalysisStatus.EVIDENCE_REQUIRED
+            or plan.evidence.state is not AnalysisStageState.BLOCKED
+            or plan.evidence_plan is None
+        ):
+            return False
+        return any(
+            item.requirement.provider == "SEC"
+            and item.requirement.critical
+            and item.state in {EvidenceState.MISSING, EvidenceState.STALE}
+            for item in plan.evidence_plan.items
+        )
+
+    def _recover_sec_evidence(
+        self, identity: CompanyIdentity, *, cutoff: date | None = None
+    ) -> _SecRecoveryResult:
+        """Run one SEC fast path and at most one filing-native fallback phase."""
+        self._emit(AnalysisProgressKind.FAST_PATH_ACQUISITION_STARTED)
+        try:
+            client = self.sec_client_factory()
+            provider = StructuredSecProvider(client, self.root / "data/raw/sec")
+            bundle = provider.acquire_fast_path(identity)
+            self._emit(AnalysisProgressKind.FAST_PATH_ACQUISITION_COMPLETED)
+
+            raw_facts = extract_company_facts(
+                bundle.companyfacts,
+                source_identity=bundle.companyfacts_staged.sha256,
+                as_of=cutoff,
+            )
+            gate = evaluate_sec_canonical_gate(raw_facts)
+            if gate.state is SecCanonicalGateState.READY:
+                if gate.snapshot is None:
+                    raise ValueError("READY SEC gate has no accounting snapshot")
+                self._emit(AnalysisProgressKind.CANONICAL_GATE_READY)
+                self._emit(AnalysisProgressKind.CANONICALIZATION_COMPLETED)
+                return _SecRecoveryResult(
+                    AnalysisStatus.READY,
+                    gate.snapshot,
+                    "SEC fast path canonical evidence verified",
+                )
+            if gate.state is SecCanonicalGateState.BLOCKED:
+                return self._blocked_sec_recovery(gate.reason)
+            if gate.reason is None:
+                raise ValueError("GAP SEC gate has no typed reason")
+
+            self._emit(AnalysisProgressKind.CANONICAL_GATE_GAP, gate.reason.value)
+            eligible = tuple(
+                filing
+                for filing in bundle.submissions.filings
+                if cutoff is None or date.fromisoformat(filing.filing_date) <= cutoff
+            )
+            issuer_root = self.root / "data/cache/sec_corpus_live" / identity.ticker
+
+            def acquire(filings: tuple[SecFilingDescriptor, ...]) -> FilingNativeEvidence:
+                verified = tuple(
+                    self._verified_filing_artifacts(
+                        identity,
+                        filing,
+                        export_sec_filing(
+                            client,
+                            staging_root=self.root / "data/raw/sec",
+                            issuer_root=issuer_root,
+                            ticker=identity.ticker,
+                            cik=identity.cik or "",
+                            filing=filing,
+                        ),
+                        issuer_root,
+                        raw_facts,
+                    )
+                    for filing in filings
+                )
+                return parse_filing_native_evidence(verified)
+
+            post_fallback = gate
+            attempted: set[tuple[str, date]] = set()
+            parsed: dict[str, FilingNativeEvidence] = {}
+            fallback_started = False
+            semantic_extensions = None
+            while post_fallback.state is SecCanonicalGateState.GAP:
+                reason = post_fallback.reason
+                diagnostic = post_fallback.diagnostic
+                if diagnostic is not None and diagnostic.required_accession is not None:
+                    if diagnostic.target_end is None:
+                        break
+                    target = (diagnostic.required_accession, diagnostic.target_end)
+                    filing = precision_filing(eligible, *target)
+                    if target in attempted or filing is None:
+                        break
+                    attempted.add(target)
+                    if not fallback_started:
+                        self._emit(AnalysisProgressKind.FILING_FALLBACK_STARTED)
+                        fallback_started = True
+                    native = parsed.get(filing.accession)
+                    if native is None:
+                        native = acquire((filing,))
+                        parsed[filing.accession] = native
+                    precision = debt_precision_observations(raw_facts, native, *target)
+                    if not precision:
+                        break
+                    raw_facts = (*raw_facts, *precision)
+                else:
+                    if fallback_started or reason is None:
+                        break
+                    fallback = select_filing_fallback(
+                        reason, eligible, filing_requirement_context(eligible, raw_facts)
+                    )
+                    if fallback is None:
+                        break
+                    self._emit(AnalysisProgressKind.FILING_FALLBACK_STARTED)
+                    fallback_started = True
+                    native = acquire(fallback.filings)
+                    parsed.update((filing.accession, native) for filing in fallback.filings)
+                    raw_facts = (*raw_facts, *native.raw_facts)
+                    semantic_extensions = native.semantic_extensions
+                post_fallback = evaluate_sec_canonical_gate(
+                    raw_facts, semantic_extensions=semantic_extensions
+                )
+            if fallback_started:
+                self._emit(AnalysisProgressKind.FILING_FALLBACK_COMPLETED)
+            if post_fallback.state is SecCanonicalGateState.READY:
+                if post_fallback.snapshot is None:
+                    raise ValueError("READY SEC gate has no accounting snapshot")
+                self._emit(AnalysisProgressKind.CANONICAL_GATE_READY)
+                self._emit(AnalysisProgressKind.CANONICALIZATION_COMPLETED)
+                return _SecRecoveryResult(
+                    AnalysisStatus.READY,
+                    post_fallback.snapshot,
+                    f"SEC filing fallback canonical evidence verified: {gate.reason.value}",
+                )
+            if post_fallback.state is SecCanonicalGateState.GAP:
+                reason = post_fallback.reason or gate.reason
+                diagnostic = post_fallback.diagnostic
+                target_detail = (
+                    f" ({diagnostic.metric_id}, {diagnostic.target_end}, "
+                    f"{diagnostic.required_accession})"
+                    if diagnostic is not None and diagnostic.required_accession is not None
+                    else ""
+                )
+                return _SecRecoveryResult(
+                    AnalysisStatus.EVIDENCE_REQUIRED,
+                    None,
+                    f"SEC canonical evidence gap after fallback: {reason.value}{target_detail}",
+                )
+            return self._blocked_sec_recovery(post_fallback.reason)
+        except Exception:
+            return _SecRecoveryResult(
+                AnalysisStatus.BLOCKED,
+                None,
+                "SEC acquisition or canonicalization could not complete",
+            )
+
+    @staticmethod
+    def _blocked_sec_recovery(reason: SecCanonicalReason | None) -> _SecRecoveryResult:
+        detail = reason.value if reason is not None else "UNKNOWN"
+        return _SecRecoveryResult(
+            AnalysisStatus.BLOCKED,
+            None,
+            f"SEC canonical evidence blocked: {detail}",
+        )
+
+    @staticmethod
+    def _verified_filing_artifacts(
+        identity: CompanyIdentity,
+        filing: SecFilingDescriptor,
+        records: list[dict[str, object]],
+        issuer_root: Path,
+        raw_facts: tuple[RawFact, ...],
+    ) -> VerifiedFilingArtifacts:
+        return verify_filing_artifacts(
+            identity.cik,
+            filing,
+            records,
+            issuer_root,
+            filing_fact_identities(raw_facts).get(filing.accession),
+        )
+
+    @staticmethod
+    def _post_acquisition_plan(
+        plan: AnalysisPlan,
+        status: AnalysisStatus,
+        reason: str,
+    ) -> AnalysisPlan:
+        acquisition_state = (
+            AnalysisStageState.BLOCKED
+            if status is AnalysisStatus.BLOCKED
+            else AnalysisStageState.COMPLETED
+        )
+        blocked = AnalysisStage(AnalysisStageState.BLOCKED, reason)
+        return AnalysisPlan(
+            plan.schema_version,
+            status,
+            plan.identity,
+            AnalysisStage(acquisition_state, reason),
+            blocked,
+            blocked,
+            blocked,
+            plan.publishing,
+            plan.evidence_plan,
+        )
+
+    def _emit(self, kind: AnalysisProgressKind, detail: str | None = None) -> None:
+        if self.progress_observer is not None:
+            self.progress_observer(AnalysisProgressEvent(kind, detail))
 
     def _generic_capital_cost(
         self,
@@ -592,12 +899,14 @@ class AnalysisOrchestrator:
                     sec_quality,
                 ),
             )
-        except (OSError, ValueError, KeyError, TypeError):
+        except OSError, ValueError, KeyError, TypeError:
             return None
 
     def _generic_canonical_result(
         self,
         plan: AnalysisPlan,
+        *,
+        accounting_snapshot: AccountingSnapshot | None = None,
     ) -> CanonicalResearchResult:
         """Build reverse-DCF research without inventing forward scenarios."""
         from .accounting import AccountingSnapshot
@@ -609,7 +918,7 @@ class AnalysisOrchestrator:
             solve_fcff_implied_growth,
         )
 
-        snapshot = self._generic_accounting_snapshot(plan.identity)
+        snapshot = accounting_snapshot or self._generic_accounting_snapshot(plan.identity)
         market_input = plan.market_input
         research_as_of = plan.market_research_as_of
 
@@ -817,7 +1126,7 @@ class AnalysisOrchestrator:
         try:
             facts, spec = promote_local_sec_accounting_evidence(LocalSecCorpus(self.root), identity)
             return normalize_accounting_snapshot(facts, spec=spec, tax_rate=None)
-        except (AccountingError, LocalSecCorpusError, OSError, ValueError):
+        except AccountingError, LocalSecCorpusError, OSError, ValueError:
             return None
 
     def _canonical_market_input(
@@ -837,7 +1146,7 @@ class AnalysisOrchestrator:
                 evaluation_as_of=evaluation_as_of,
                 valuation_shares=snapshot.valuation_shares,
             )
-        except (MarketInputError, UniverseError, OSError, ValueError):
+        except MarketInputError, UniverseError, OSError, ValueError:
             return None
 
     @staticmethod
@@ -868,13 +1177,16 @@ class AnalysisOrchestrator:
         identity: CompanyIdentity,
         reason: str,
         evidence_plan: EvidencePlan | None = None,
+        *,
+        acquisition: AnalysisStage | None = None,
     ) -> AnalysisPlan:
         blocked = AnalysisStage(AnalysisStageState.BLOCKED, reason)
         return AnalysisPlan(
             "analysis-plan-v1",
             status,
             identity,
-            AnalysisStage(AnalysisStageState.NOT_REQUESTED, "automatic acquisition is disabled"),
+            acquisition
+            or AnalysisStage(AnalysisStageState.NOT_REQUESTED, "automatic acquisition is disabled"),
             blocked,
             blocked,
             blocked,

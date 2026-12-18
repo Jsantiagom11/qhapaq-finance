@@ -6,7 +6,7 @@ import hashlib
 import json
 import math
 from dataclasses import dataclass
-from datetime import date, datetime, timezone
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 from .capital_cost import BetaEvidence
@@ -302,7 +302,7 @@ def cache_yfinance_price_series(
         "monthly",
         "adjusted_close",
         observations,
-        f"yfinance:{security_id}:{datetime.now(timezone.utc).isoformat()}",
+        f"yfinance:{security_id}:{datetime.now(UTC).isoformat()}",
         "pending-write",
     )
     return cache_price_series(root=root, series=series)

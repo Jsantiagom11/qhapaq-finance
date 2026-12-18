@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import math
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from enum import Enum
 from pathlib import Path
 from typing import Any
@@ -93,7 +93,7 @@ def _positive_number(value: Any, field: str) -> float:
 def _metadata_get(metadata: Any, key: str) -> Any:
     try:
         return metadata.get(key)
-    except (AttributeError, KeyError, TypeError):
+    except AttributeError, KeyError, TypeError:
         return None
 
 
@@ -143,8 +143,8 @@ def classify_freshness(
 ) -> Freshness:
     """Classify age relative to a caller-defined use case."""
     _validate_snapshot(snapshot)
-    reference = _aware(now or datetime.now(timezone.utc), "now")
-    age = reference.astimezone(timezone.utc) - snapshot.observed_at.astimezone(timezone.utc)
+    reference = _aware(now or datetime.now(UTC), "now")
+    age = reference.astimezone(UTC) - snapshot.observed_at.astimezone(UTC)
     if age < -policy.future_tolerance:
         return Freshness.FUTURE
     if age <= policy.max_age:
@@ -154,8 +154,8 @@ def classify_freshness(
 
 def snapshot_age(snapshot: MarketSnapshot, *, now: datetime | None = None) -> timedelta:
     _validate_snapshot(snapshot)
-    reference = _aware(now or datetime.now(timezone.utc), "now")
-    return reference.astimezone(timezone.utc) - snapshot.observed_at.astimezone(timezone.utc)
+    reference = _aware(now or datetime.now(UTC), "now")
+    return reference.astimezone(UTC) - snapshot.observed_at.astimezone(UTC)
 
 
 def _market_state(value: Any) -> MarketState:
@@ -183,7 +183,7 @@ def fetch_yfinance_snapshot(ticker: str, *, now: datetime | None = None) -> Mark
         raise RuntimeError("Install Qhapaq Finance with the 'data' extra") from exc
 
     symbol = _ticker(ticker)
-    retrieved_at = _aware(now or datetime.now(timezone.utc), "now").astimezone(timezone.utc)
+    retrieved_at = _aware(now or datetime.now(UTC), "now").astimezone(UTC)
     instrument = yf.Ticker(symbol)
     try:
         history = instrument.history(

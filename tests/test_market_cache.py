@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import shutil
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import cast
 
@@ -16,7 +16,7 @@ from qhapaq_finance.market_inputs import (
 )
 
 ROOT = Path(__file__).parents[1]
-NOW = datetime(2026, 9, 15, 16, 0, tzinfo=timezone.utc)
+NOW = datetime(2026, 9, 15, 16, 0, tzinfo=UTC)
 
 
 def _root_with_registry(tmp_path: Path) -> Path:

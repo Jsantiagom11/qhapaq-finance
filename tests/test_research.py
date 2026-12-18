@@ -10,10 +10,12 @@ from copy import deepcopy
 from dataclasses import replace
 from datetime import date
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
 from qhapaq_finance import cli
+from qhapaq_finance import research_report as report_module
 from qhapaq_finance.data import file_sha256
 from qhapaq_finance.research import (
     ResearchRecordError,
@@ -739,21 +741,14 @@ def test_cli_reports_identity_and_coverage_from_non_qcom_record(
     _write(universe_path, {"symbols": ["EXM"]})
     _write(record_path, record_payload)
     _write(manifest_path, manifest_payload)
-    validated = load_research_record(
-        record_path=record_path,
-        manifest_path=manifest_path,
-        repository_root=tmp_path,
-        as_of=date(2026, 9, 1),
-    )
-
-    def fake_render(**kwargs: object) -> Path:
-        output = kwargs["output_path"]
-        assert isinstance(output, Path)
-        output.write_text("report", encoding="utf-8")
-        return output
-
-    monkeypatch.setattr(cli, "load_research_record", lambda **_: validated)
-    monkeypatch.setattr(cli, "render_research_report", fake_render)
+    implementation = Path("src/qhapaq_finance")
+    (tmp_path / implementation).mkdir(parents=True)
+    for name in ("research.py", "research_report.py", "cli.py"):
+        shutil.copy2(ROOT / implementation / name, tmp_path / implementation / name)
+    shutil.copy2(ROOT / "uv.lock", tmp_path / "uv.lock")
+    monkeypatch.chdir(tmp_path)
+    tracked_load = Mock(wraps=load_research_record)
+    monkeypatch.setattr(report_module, "load_research_record", tracked_load)
     output = tmp_path / "example.html"
     cli._research(
         [
@@ -768,6 +763,8 @@ def test_cli_reports_identity_and_coverage_from_non_qcom_record(
         ]
     )
     stdout = capsys.readouterr().out
+    tracked_load.assert_called_once()
+    assert "Example Devices" in output.read_text(encoding="utf-8")
     assert "issuer=Example Devices (EXM)" in stdout
     assert "Example annual filing [FY ended 2025-09-28]" in stdout
     assert "QUALCOMM" not in stdout

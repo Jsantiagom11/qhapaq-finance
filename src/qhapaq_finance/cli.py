@@ -4,16 +4,20 @@ import shutil
 import sys
 import webbrowser
 from collections.abc import Callable
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import cast
 
-from .analysis import AnalysisOrchestrator
-from .analysis_render import AnalysisRenderOptions, render_analysis
-from .backtest import run_backtest
-from .company_resolver import CompanyResolver
-from .config import ResearchConfig
-from .dashboard import (
+lazy from .analysis import (
+    AnalysisOrchestrator,
+    AnalysisProgressEvent,
+    AnalysisProgressKind,
+)
+lazy from .analysis_render import AnalysisRenderOptions, render_analysis
+lazy from .backtest import run_backtest
+lazy from .company_resolver import CompanyResolver
+lazy from .config import ResearchConfig
+lazy from .dashboard import (
     build_company_artifact,
     build_universe_artifact,
     canonical_json,
@@ -21,9 +25,16 @@ from .dashboard import (
     render_universe_dashboard,
     write_artifacts,
 )
-from .data import download_adjusted_close, file_sha256
-from .expectations import ReverseDcfInputs, solve_implied_fcf_growth
-from .market import (
+lazy from .data import download_adjusted_close, file_sha256
+lazy from .diamond.cli import (
+    funnel_command,
+    inspect_command,
+    provider_benchmark_command,
+    screen_command,
+)
+lazy from .executive.cli import shortlist_command
+lazy from .expectations import ReverseDcfInputs, solve_implied_fcf_growth
+lazy from .market import (
     FreshnessPolicy,
     classify_freshness,
     fetch_yfinance_snapshot,
@@ -31,20 +42,21 @@ from .market import (
     snapshot_age,
     write_market_snapshot,
 )
-from .one import build_one_model, render_one_html
-from .research import load_research_record
-from .research_report import render_research_report
-from .research_result import (
+lazy from .one import build_one_model, render_one_html
+lazy from .opportunities_cli import run_opportunities, run_opportunity
+lazy from .research_report import _render_research_report
+lazy from .research_result import (
     agent_projection,
     build_canonical_research_result,
     canonical_research_json,
 )
-from .sec_acquisition import fetch_to_staging
-from .sec_client import SecClient
-from .sec_config import SecConfig
-from .tearsheet import build_tearsheet_model, png_dimensions, render_tearsheet
-from .universe import DomainRegistry, UniverseError, issuer_batch_plan, load_universe
-from .valuation import ResearchResult, analyze_case, load_fixture_case
+lazy from .sec_acquisition import fetch_to_staging
+lazy from .sec_client import SecClient
+lazy from .sec_config import SecConfig
+lazy from .sec_history import plan_historical_filings
+lazy from .tearsheet import build_tearsheet_model, png_dimensions, render_tearsheet
+lazy from .universe import DomainRegistry, UniverseError, issuer_batch_plan, load_universe
+lazy from .valuation import ResearchResult, analyze_case, load_fixture_case
 
 
 def _security(value: str) -> str:
@@ -170,13 +182,7 @@ def _research(arguments: list[str]) -> None:
         "--as-of", type=lambda value: datetime.strptime(value, "%Y-%m-%d").date(), required=True
     )
     args = parser.parse_args(arguments)
-    record = load_research_record(
-        record_path=args.record,
-        manifest_path=args.manifest,
-        repository_root=Path("."),
-        as_of=args.as_of,
-    )
-    output = render_research_report(
+    output, record = _render_research_report(
         record_path=args.record,
         manifest_path=args.manifest,
         output_path=args.output,
@@ -216,7 +222,7 @@ def _research_case(arguments: list[str]) -> None:
 
 
 def _sec(arguments: list[str]) -> None:
-    parser = argparse.ArgumentParser(description="Explicitly stage an SEC resource for review")
+    parser = argparse.ArgumentParser(description="Acquire or inspect SEC evidence")
     subparsers = parser.add_subparsers(dest="command", required=True)
     fetch = subparsers.add_parser("fetch", help="fetch an SEC resource into untrusted staging")
     fetch.add_argument("url")
@@ -227,7 +233,32 @@ def _sec(arguments: list[str]) -> None:
     )
     refresh_symbols.add_argument("--repository-root", type=Path, default=Path("."))
     refresh_symbols.add_argument("--cache-path", type=Path)
+    plan_filings = subparsers.add_parser(
+        "plan-filings", help="plan historical SEC filing fallback from local JSON"
+    )
+    plan_filings.add_argument("cik", help="the SEC Central Index Key")
+    plan_filings.add_argument("--as-of", required=True, metavar="YYYY-MM-DD")
+    plan_filings.add_argument("--submissions", required=True, type=Path)
+    plan_filings.add_argument("--companyfacts", required=True, type=Path)
     args = parser.parse_args(arguments)
+    if args.command == "plan-filings":
+        try:
+            as_of = date.fromisoformat(args.as_of)
+        except ValueError:
+            plan_filings.error("--as-of: expected YYYY-MM-DD")
+        if as_of.isoformat() != args.as_of:
+            plan_filings.error("--as-of: expected YYYY-MM-DD")
+        try:
+            plan = plan_historical_filings(
+                args.cik,
+                as_of=as_of,
+                submissions_path=args.submissions,
+                companyfacts_path=args.companyfacts,
+            )
+        except (OSError, ValueError) as exc:
+            plan_filings.error(str(exc))
+        print(canonical_json(plan), end="")
+        return
     client = SecClient(SecConfig.from_env())
     if args.command == "fetch":
         metadata = {"source_id": args.source_id} if args.source_id else None
@@ -250,6 +281,34 @@ def _sec(arguments: list[str]) -> None:
     raise AssertionError("unreachable")
 
 
+def _analysis_progress_to_stderr(event: AnalysisProgressEvent) -> None:
+    """Render one typed orchestration milestone without leaking into stdout."""
+
+    messages = {
+        AnalysisProgressKind.RESOLUTION_STARTED: "Resolving company identity",
+        AnalysisProgressKind.FAST_PATH_ACQUISITION_STARTED: (
+            "SEC: acquiring submissions and company facts"
+        ),
+        AnalysisProgressKind.FAST_PATH_ACQUISITION_COMPLETED: ("SEC: aggregate evidence acquired"),
+        AnalysisProgressKind.CANONICAL_GATE_READY: ("SEC: canonical accounting evidence ready"),
+        AnalysisProgressKind.CANONICAL_GATE_GAP: ("SEC: canonical accounting evidence gap"),
+        AnalysisProgressKind.FILING_FALLBACK_STARTED: (
+            "SEC: acquiring filing-native fallback evidence"
+        ),
+        AnalysisProgressKind.FILING_FALLBACK_COMPLETED: ("SEC: filing fallback evidence acquired"),
+        AnalysisProgressKind.CANONICALIZATION_COMPLETED: ("SEC: canonicalization complete"),
+    }
+    message = messages.get(event.kind)
+    if message is None:
+        return
+    if event.detail and event.kind in {
+        AnalysisProgressKind.CANONICAL_GATE_GAP,
+        AnalysisProgressKind.FILING_FALLBACK_STARTED,
+    }:
+        message = f"{message}: {event.detail}"
+    print(message, file=sys.stderr, flush=True)
+
+
 def _analyze(arguments: list[str]) -> None:
     parser = argparse.ArgumentParser(description="Run one generic offline Qhapaq analysis")
     parser.add_argument("ticker")
@@ -261,7 +320,12 @@ def _analyze(arguments: list[str]) -> None:
     args = parser.parse_args(arguments)
     if args.json and args.plain:
         parser.error("--json cannot be combined with --plain")
-    result = AnalysisOrchestrator(args.repository_root).analyze(args.ticker)
+    human_tty = not args.json and sys.stdout.isatty() and sys.stderr.isatty()
+    progress_observer = _analysis_progress_to_stderr if human_tty else None
+    result = AnalysisOrchestrator(
+        args.repository_root,
+        progress_observer=progress_observer,
+    ).analyze(args.ticker)
     if args.json:
         print(canonical_json(result.to_dict()), end="")
         return
@@ -492,7 +556,7 @@ def _market(arguments: list[str]) -> None:
     if args.max_age_minutes <= 0:
         parser.error("--max-age-minutes must be positive")
 
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     snapshot = (
         load_market_snapshot(args.snapshot)
         if args.snapshot is not None
@@ -584,7 +648,7 @@ def _one(arguments: list[str]) -> None:
         parser.error("--max-age-minutes must be positive")
 
     ticker = args.ticker.strip().upper()
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     snapshot = (
         load_market_snapshot(args.snapshot)
         if args.snapshot is not None
@@ -652,6 +716,20 @@ def main(argv: list[str] | None = None) -> None:
         _market(arguments[1:])
     elif arguments and arguments[0] == "investigate":
         _investigate(arguments[1:])
+    elif arguments and arguments[0] == "shortlist":
+        shortlist_command(arguments[1:])
+    elif arguments and arguments[0] == "funnel":
+        funnel_command(arguments[1:])
+    elif arguments and arguments[0] == "opportunities":
+        run_opportunities(arguments[1:])
+    elif arguments and arguments[0] == "opportunity":
+        run_opportunity(arguments[1:])
+    elif arguments and arguments[0] == "screen":
+        screen_command(arguments[1:])
+    elif arguments and arguments[0] == "inspect":
+        inspect_command(arguments[1:])
+    elif arguments and arguments[0] == "provider-benchmark":
+        provider_benchmark_command(arguments[1:])
     elif arguments and arguments[0] == "reverse-dcf":
         _reverse_dcf(arguments[1:])
     elif arguments and not arguments[0].startswith("-"):

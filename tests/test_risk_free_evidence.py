@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import date, datetime, timezone
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 import pytest
@@ -13,7 +13,7 @@ from qhapaq_finance.risk_free_evidence import (
     load_cached_treasury_observations,
 )
 
-NOW = datetime(2026, 9, 15, tzinfo=timezone.utc)
+NOW = datetime(2026, 9, 15, tzinfo=UTC)
 
 
 def _observation(day: date = date(2026, 9, 14), value: float = 4.25) -> TreasuryObservation:
@@ -103,7 +103,7 @@ def test_official_treasury_csv_is_parsed_into_canonical_observations() -> None:
         b"09/15/2026,4.09,4.10,4.11,4.12,4.13,4.14,4.15,4.16,4.17,4.24,4.49,4.59\n"
     )
 
-    retrieved_at = datetime(2026, 9, 16, tzinfo=timezone.utc)
+    retrieved_at = datetime(2026, 9, 16, tzinfo=UTC)
 
     observations = risk_free.parse_official_treasury_daily_par_yield(
         raw,

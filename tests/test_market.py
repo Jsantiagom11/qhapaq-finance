@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -31,8 +31,8 @@ def _snapshot(*, observed_at: datetime, retrieved_at: datetime) -> MarketSnapsho
 
 
 def test_snapshot_round_trip_preserves_observation_identity(tmp_path) -> None:
-    observed = datetime(2026, 9, 4, 20, 0, tzinfo=timezone.utc)
-    retrieved = datetime(2026, 9, 7, 3, 0, tzinfo=timezone.utc)
+    observed = datetime(2026, 9, 4, 20, 0, tzinfo=UTC)
+    retrieved = datetime(2026, 9, 7, 3, 0, tzinfo=UTC)
     snapshot = _snapshot(observed_at=observed, retrieved_at=retrieved)
 
     output = write_market_snapshot(snapshot, tmp_path / "nvda.json")
@@ -78,7 +78,7 @@ def test_provider_market_cap_falls_back_to_shares_times_observed_price() -> None
 
 
 def test_freshness_uses_market_observation_not_retrieval_time() -> None:
-    now = datetime(2026, 9, 7, 22, 0, tzinfo=timezone.utc)
+    now = datetime(2026, 9, 7, 22, 0, tzinfo=UTC)
     snapshot = _snapshot(
         observed_at=now - timedelta(hours=73),
         retrieved_at=now - timedelta(seconds=5),
@@ -92,7 +92,7 @@ def test_freshness_uses_market_observation_not_retrieval_time() -> None:
 
 
 def test_freshness_policy_is_use_case_specific() -> None:
-    now = datetime(2026, 9, 7, 22, 0, tzinfo=timezone.utc)
+    now = datetime(2026, 9, 7, 22, 0, tzinfo=UTC)
     snapshot = _snapshot(
         observed_at=now - timedelta(minutes=20),
         retrieved_at=now - timedelta(minutes=1),
@@ -109,7 +109,7 @@ def test_freshness_policy_is_use_case_specific() -> None:
 
 
 def test_future_observation_is_explicit() -> None:
-    now = datetime(2026, 9, 7, 22, 0, tzinfo=timezone.utc)
+    now = datetime(2026, 9, 7, 22, 0, tzinfo=UTC)
     snapshot = _snapshot(
         observed_at=now + timedelta(minutes=10),
         retrieved_at=now,
@@ -125,7 +125,7 @@ def test_naive_timestamp_fails() -> None:
         classify_freshness(
             _snapshot(
                 observed_at=datetime(2026, 9, 7, 22, 0),
-                retrieved_at=datetime(2026, 9, 7, 22, 0, tzinfo=timezone.utc),
+                retrieved_at=datetime(2026, 9, 7, 22, 0, tzinfo=UTC),
             ),
             policy=FreshnessPolicy(max_age=timedelta(hours=1)),
         )

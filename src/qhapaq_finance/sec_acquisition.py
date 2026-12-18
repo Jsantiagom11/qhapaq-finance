@@ -9,7 +9,7 @@ import re
 import tempfile
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -82,7 +82,7 @@ def stage_sec_response(
         raise ValueError("source_url must be an absolute SEC HTTP(S) URL")
     content = response.decoded_content
     checksum = hashlib.sha256(content).hexdigest()
-    staged_at = (now or (lambda: datetime.now(timezone.utc)))().astimezone(timezone.utc)
+    staged_at = (now or (lambda: datetime.now(UTC)))().astimezone(UTC)
     destination = Path(staging_root) / "sec"
     raw_path = destination / f"{checksum}.bin"
     metadata_path = destination / f"{checksum}.json"

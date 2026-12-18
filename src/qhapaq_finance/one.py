@@ -5,7 +5,7 @@ from __future__ import annotations
 import html
 import json
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta
 from importlib.resources import files
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -142,7 +142,7 @@ def build_one_model(
 ) -> OneModel:
     """Build a concise decision model while failing closed on unsupported cash bases."""
     root = Path(repository_root).resolve()
-    reference = now or datetime.now(timezone.utc)
+    reference = now or datetime.now(UTC)
     freshness = classify_freshness(
         snapshot,
         policy=FreshnessPolicy(max_age=max_age),

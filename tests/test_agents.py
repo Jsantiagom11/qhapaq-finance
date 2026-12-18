@@ -347,7 +347,7 @@ class _Response:
     def __init__(self, data: object) -> None:
         self._data = json.dumps(data).encode()
 
-    def __enter__(self) -> "_Response":
+    def __enter__(self) -> _Response:
         return self
 
     def __exit__(self, *args: object) -> None:

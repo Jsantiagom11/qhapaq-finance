@@ -5,7 +5,7 @@ import hashlib
 import json
 import threading
 from collections.abc import Mapping
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -51,7 +51,7 @@ def test_fetch_stages_decoded_sec_response_and_complete_metadata(tmp_path: Path)
         _client(transport),
         url,
         tmp_path / "data/raw",
-        now=lambda: datetime(2026, 9, 11, 12, 30, tzinfo=timezone.utc),
+        now=lambda: datetime(2026, 9, 11, 12, 30, tzinfo=UTC),
         source_metadata={"issuer_id": "qualcomm-incorporated"},
     )
 
