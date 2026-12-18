@@ -140,10 +140,11 @@ _BOOK_DEBT_EVIDENCE = (
 _BOOK_DEBT_COMPONENTS = ("LongTermDebtCurrent", "LongTermDebtNoncurrent")
 
 
-def _book_debt_policy(metric_id: str, endpoint: date | None) -> MetricPromotionPolicy:
+def book_debt_component_policy_v1(metric_id: str, endpoint: date | None) -> MetricPromotionPolicy:
+    """Return the component-first policy used before verified book debt."""
     components = _BOOK_DEBT_COMPONENTS
     coverage = ("long-term-current", "long-term-noncurrent")
-    historical = MetricPromotionPolicy(
+    return MetricPromotionPolicy(
         metric_id,
         (),
         "USD",
@@ -162,7 +163,12 @@ def _book_debt_policy(metric_id: str, endpoint: date | None) -> MetricPromotionP
                 (components, coverage),
             )
         ),
+        target_end=endpoint,
     )
+
+
+def _book_debt_policy(metric_id: str, endpoint: date | None) -> MetricPromotionPolicy:
+    historical = book_debt_component_policy_v1(metric_id, endpoint)
     carrying = MetricPromotionPolicy(
         metric_id,
         ("LongTermDebt",),

@@ -28,6 +28,12 @@ from qhapaq_finance.diamond.snapshot import DiamondSnapshotError, load_complete_
 from qhapaq_finance.financial_canonicalization import RawFact
 
 SEC_LOCATOR_MATRIX_SCHEMA_VERSION = "qhapaq-sec-locator-matrix-v1"
+# The issuer cache version was unchanged across the debt policy change in f8440f7.
+# Bind the original policy to the verified seal of the archived 2026-11-27 MVP.
+# See docs/engineering/archived-sec-documentary-replay.md for the provenance.
+_COMPONENT_DEBT_V1_SNAPSHOT_IDS = frozenset(
+    {"diamond-snapshot:c33ff785483b05ac86fd5bb1b5b0f9c5f38d8b863409cea42aa36b1bc58962b8"}
+)
 Classification = Literal[
     "EXACT_FILING_MATCH",
     "ISSUER_LEVEL_ONLY",
@@ -329,6 +335,7 @@ def build_sec_locator_matrix(
     ):
         raise SecLocatorAuditError("REPORT_SNAPSHOT_MISMATCH")
 
+    historical_debt_policy = snapshot.snapshot_id in _COMPONENT_DEBT_V1_SNAPSHOT_IDS
     snapshot_files = {item.relative_path: item.sha256 for item in snapshot.files}
     evidence_store = SecEvidenceStore(
         root=snapshot.cache_root / "sec",
@@ -399,6 +406,7 @@ def build_sec_locator_matrix(
             history_years=5,
             evidence_revision_sha256=manifest.evidence_revision_sha256,
             facts=facts,
+            historical_debt_policy=historical_debt_policy,
         )
         if cached is None or traced is None:
             output.extend(

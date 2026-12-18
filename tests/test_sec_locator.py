@@ -7,6 +7,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import cast
 
+import pytest
+
 from qhapaq_finance.diamond.cache import DiamondCache
 from qhapaq_finance.diamond.canonical_json import canonical_json_bytes
 from qhapaq_finance.diamond.contracts import FiscalSlot, SecurityRef
@@ -15,7 +17,11 @@ from qhapaq_finance.diamond.funnel import FunnelRun, FunnelRunMetadata
 from qhapaq_finance.diamond.providers import sec_canonical
 from qhapaq_finance.diamond.providers.sec_canonical import CanonicalIssuerCache
 from qhapaq_finance.diamond.providers.sec_evidence import SecEvidenceStore
-from qhapaq_finance.diamond.snapshot import finalize_snapshot, stage_snapshot
+from qhapaq_finance.diamond.snapshot import (
+    finalize_snapshot,
+    load_complete_snapshot,
+    stage_snapshot,
+)
 from qhapaq_finance.financial_canonicalization import PeriodKind, RawFact
 from qhapaq_finance.sec_client import SecResponse
 
@@ -399,9 +405,15 @@ def _snapshot_replay(dataset_identity: str) -> FunnelRun:
     )
 
 
-def _audit_fixture(tmp_path: Path, *, canonical_mismatch: bool = False) -> tuple[Path, Path]:
+def _audit_fixture(
+    tmp_path: Path,
+    *,
+    canonical_mismatch: bool = False,
+    debt_facts: tuple[RawFact, ...] = (),
+    historical_debt_policy: bool = False,
+) -> tuple[Path, Path]:
     source = tmp_path / "source"
-    facts_payload = _companyfacts_payload(_lineage_facts())
+    facts_payload = _companyfacts_payload((*_lineage_facts(), *debt_facts))
     evidence_store = SecEvidenceStore(
         root=source / "sec",
         client=_CompanyFactsClient(facts_payload),
@@ -409,15 +421,17 @@ def _audit_fixture(tmp_path: Path, *, canonical_mismatch: bool = False) -> tuple
     )
     resolved = evidence_store.resolve("0000000001", AS_OF)
     facts = evidence_store.load_facts(resolved.manifest)
-    canonical = sec_canonical.canonicalize_issuer(
+    traced = sec_canonical.canonicalize_issuer_with_provenance(
         issuer_id="sec-cik:0000000001",
         cik="0000000001",
         as_of=AS_OF,
         history_years=5,
         evidence_revision_sha256=resolved.manifest.evidence_revision_sha256,
         facts=facts,
+        historical_debt_policy=historical_debt_policy,
     )
-    assert canonical is not None
+    assert traced is not None
+    canonical = traced.snapshot
     if canonical_mismatch:
         first = replace(canonical.observations[0], value=canonical.observations[0].value + 1.0)
         canonical = replace(canonical, observations=(first, *canonical.observations[1:]))
@@ -469,6 +483,11 @@ def _audit_fixture(tmp_path: Path, *, canonical_mismatch: bool = False) -> tuple
                 "evidence": [
                     evidence("revenue", FiscalSlot.FY1),
                     evidence("revenue", FiscalSlot.TTM),
+                    *(
+                        evidence(metric, slot)
+                        for metric, slot in observations
+                        if metric == "total_debt" and debt_facts
+                    ),
                     {
                         "evidence_id": "market_cap:LATEST:2026-09-21",
                         "metric_id": "market_cap",
@@ -535,3 +554,71 @@ def test_locator_matrix_fails_closed_when_canonical_replay_differs(tmp_path: Pat
         assert str(exc) == "CANONICAL_REPLAY_MISMATCH"
     else:  # pragma: no cover - documents the fail-closed requirement
         raise AssertionError("canonical mismatch was accepted")
+
+
+def test_locator_uses_component_debt_only_for_registered_seal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    module = importlib.import_module("qhapaq_finance.sec_locator")
+    debt_facts = tuple(
+        _fact(
+            fact_id,
+            concept,
+            value,
+            start=None,
+            end="2025-12-31",
+            fiscal_year=2025,
+            fiscal_period="FY",
+            form=form,
+            accession=accession,
+            filed=filed,
+        )
+        for fact_id, concept, value, form, accession, filed in (
+            (
+                "fy-current",
+                "LongTermDebtCurrent",
+                3.0,
+                "10-K",
+                "0000000001-26-000001",
+                "2026-02-01",
+            ),
+            (
+                "fy-noncurrent",
+                "LongTermDebtNoncurrent",
+                9.0,
+                "10-K",
+                "0000000001-26-000001",
+                "2026-02-01",
+            ),
+            (
+                "fy-reported-later",
+                "LongTermDebtNoncurrent",
+                9.0,
+                "10-Q",
+                "0000000001-26-000005",
+                "2026-05-01",
+            ),
+        )
+    )
+    archived, archived_report = _audit_fixture(
+        tmp_path / "archived", debt_facts=debt_facts, historical_debt_policy=True
+    )
+    current, current_report = _audit_fixture(tmp_path / "current", debt_facts=debt_facts)
+
+    with pytest.raises(module.SecLocatorAuditError, match="^CANONICAL_REPLAY_MISMATCH$"):
+        module.build_sec_locator_matrix(snapshot_root=archived, opportunities_path=archived_report)
+
+    monkeypatch.setattr(
+        module,
+        "_COMPONENT_DEBT_V1_SNAPSHOT_IDS",
+        frozenset({load_complete_snapshot(archived).snapshot_id}),
+    )
+
+    for root, report, expected in (
+        (archived, archived_report, {"FY1": 12.0, "LATEST": 10.0}),
+        (current, current_report, {"LATEST": 10.0}),
+    ):
+        matrix = module.build_sec_locator_matrix(snapshot_root=root, opportunities_path=report)
+        debts = [item for item in matrix["observations"] if item["metric_id"] == "total_debt"]
+        assert {item["fiscal_slot"]: item["value"] for item in debts} == expected
+        assert all(item["classification"] == "EXACT_FILING_MATCH" for item in debts)

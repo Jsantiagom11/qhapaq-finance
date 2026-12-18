@@ -26,6 +26,7 @@ from qhapaq_finance.financial_promotion import (
     FinancialPromotionFailureKind,
     MultiPeriodFinancialPromoter,
     accounting_evidence_policies,
+    book_debt_component_policy_v1,
 )
 
 CANONICAL_SCHEMA_VERSION = "diamond-canonical-issuer-v1"
@@ -278,10 +279,14 @@ def _latest_instant_fact(
 def _promoted_instants(
     facts: tuple[RawFact, ...],
     target_end: date,
+    *,
+    historical_debt_policy: bool,
 ) -> dict[str, FinancialFact | DerivedFact]:
     policies = {
         policy.metric_id: policy for policy in accounting_evidence_policies(closing_end=target_end)
     }
+    if historical_debt_policy:
+        policies["total_debt"] = book_debt_component_policy_v1("total_debt", target_end)
     promoter = MultiPeriodFinancialPromoter()
     selected: dict[str, FinancialFact | DerivedFact] = {}
     for source_name, metric_id in (
@@ -307,6 +312,7 @@ def canonicalize_issuer_with_provenance(
     evidence_revision_sha256: str,
     facts: tuple[RawFact, ...],
     fresh_revenue_from: date | None = None,
+    historical_debt_policy: bool = False,
 ) -> CanonicalIssuerWithProvenance | None:
     """Build unchanged SEC observations and retain their exact selected inputs."""
     if history_years < 1:
@@ -451,7 +457,9 @@ def canonicalize_issuer_with_provenance(
                 ),
                 share_class_id=("CONSOLIDATED_COMMON" if metric_id == "diluted_shares" else None),
             )
-        for metric_id, promoted in _promoted_instants(promotion_facts, annual_end).items():
+        for metric_id, promoted in _promoted_instants(
+            promotion_facts, annual_end, historical_debt_policy=historical_debt_policy
+        ).items():
             add(
                 metric_id,
                 slot,
@@ -467,7 +475,9 @@ def canonicalize_issuer_with_provenance(
 
     latest_end = _latest_balance_end(facts)
     if latest_end is not None:
-        for metric_id, promoted in _promoted_instants(promotion_facts, latest_end).items():
+        for metric_id, promoted in _promoted_instants(
+            promotion_facts, latest_end, historical_debt_policy=historical_debt_policy
+        ).items():
             add(
                 metric_id,
                 FiscalSlot.LATEST,
