@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from datetime import date
 from pathlib import Path
@@ -290,6 +290,8 @@ def _promoted_instants(
     target_end: date,
     *,
     historical_debt_policy: bool,
+    slot: FiscalSlot,
+    on_rejected_debt: Callable[[FiscalSlot, date, FinancialPromotionError], None] | None,
 ) -> dict[str, FinancialFact | DerivedFact]:
     policies = {
         policy.metric_id: policy for policy in accounting_evidence_policies(closing_end=target_end)
@@ -308,9 +310,11 @@ def _promoted_instants(
             selected[metric_id] = promoter.promote(facts, policy=policies[source_name])
         except FinancialPromotionError as exc:
             if exc.kind is FinancialPromotionFailureKind.AMBIGUOUS_CONTEXT:
-                raise IssuerAccountingRejection(
-                    "SEC_INSTANT_FACT_AMBIGUOUS", metric_id, target_end
-                ) from exc
+                if metric_id != "total_debt" or on_rejected_debt is None:
+                    raise IssuerAccountingRejection(
+                        "SEC_INSTANT_FACT_AMBIGUOUS", metric_id, target_end
+                    ) from exc
+                on_rejected_debt(slot, target_end, exc)
     return selected
 
 
@@ -324,8 +328,9 @@ def canonicalize_issuer_with_provenance(
     facts: tuple[RawFact, ...],
     fresh_revenue_from: date | None = None,
     historical_debt_policy: bool = False,
+    on_rejected_debt: Callable[[FiscalSlot, date, FinancialPromotionError], None] | None = None,
 ) -> CanonicalIssuerWithProvenance | None:
-    """Build unchanged SEC observations and retain their exact selected inputs."""
+    """Trace exact SEC inputs. Research callers can record and omit ambiguous debt only."""
     if history_years < 1:
         raise ValueError("history_years must be positive")
     if not facts:
@@ -469,7 +474,11 @@ def canonicalize_issuer_with_provenance(
                 share_class_id=("CONSOLIDATED_COMMON" if metric_id == "diluted_shares" else None),
             )
         for metric_id, promoted in _promoted_instants(
-            promotion_facts, annual_end, historical_debt_policy=historical_debt_policy
+            promotion_facts,
+            annual_end,
+            historical_debt_policy=historical_debt_policy,
+            slot=slot,
+            on_rejected_debt=on_rejected_debt,
         ).items():
             add(
                 metric_id,
@@ -487,7 +496,11 @@ def canonicalize_issuer_with_provenance(
     latest_end = _latest_balance_end(facts)
     if latest_end is not None:
         for metric_id, promoted in _promoted_instants(
-            promotion_facts, latest_end, historical_debt_policy=historical_debt_policy
+            promotion_facts,
+            latest_end,
+            historical_debt_policy=historical_debt_policy,
+            slot=FiscalSlot.LATEST,
+            on_rejected_debt=on_rejected_debt,
         ).items():
             add(
                 metric_id,

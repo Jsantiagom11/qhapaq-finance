@@ -27,7 +27,9 @@ from qhapaq_finance.diamond.providers.sec import (
 from qhapaq_finance.diamond.providers.sec_canonical import (
     CanonicalIssuerCache,
     CanonicalIssuerSnapshot,
+    IssuerAccountingRejection,
     SecCanonicalError,
+    canonicalize_issuer_with_provenance,
 )
 from qhapaq_finance.diamond.providers.sec_evidence import (
     SecEvidenceError,
@@ -35,8 +37,10 @@ from qhapaq_finance.diamond.providers.sec_evidence import (
     SecEvidenceStore,
 )
 from qhapaq_finance.diamond.providers.sp500 import Sp500Company
+from qhapaq_finance.diamond.providers.yahoo_splits import YahooSplitProviderError
 from qhapaq_finance.financial_canonicalization import RawFact
 from qhapaq_finance.sec_client import SecResponse
+from tools.build_observation_pilot import _market_evidence
 
 
 def _duration(
@@ -1022,6 +1026,31 @@ def test_issuer_isolation_replays_debt_rejection_and_keeps_admitted_issuer(tmp_p
     assert offline.issuer_rejections == live.issuer_rejections
     assert offline.provider_requests == offline.cache_misses == 0
 
+    resolution = offline.evidence_store.resolve("0000066740", cutoff).manifest
+    trace_inputs = {
+        "issuer_id": rejection.issuer_id,
+        "cik": resolution.cik,
+        "as_of": cutoff,
+        "history_years": 5,
+        "evidence_revision_sha256": resolution.evidence_revision_sha256,
+        "facts": offline.evidence_store.load_facts(resolution),
+    }
+    with pytest.raises(IssuerAccountingRejection, match="SEC_INSTANT_FACT_AMBIGUOUS"):
+        canonicalize_issuer_with_provenance(**trace_inputs)
+    omissions = []
+    traced = canonicalize_issuer_with_provenance(
+        **trace_inputs,
+        on_rejected_debt=lambda slot, end, error: omissions.append((slot, end, error)),
+    )
+    assert traced is not None
+    [(slot, end, error)] = omissions
+    assert (slot, end) == (FiscalSlot.FY2, date(2024, 12, 31))
+    assert "non-overlapping short-term coverage" in str(error)
+    assert not any(
+        o.metric_id == "total_debt" and o.fiscal_slot is slot for o in traced.snapshot.observations
+    )
+    assert any(p.metric_id == "revenue" and p.source_facts for p in traced.provenance)
+
     (admitted_cache,) = (tmp_path / "canonical").glob("*.json")
     admitted_cache.unlink()
     with pytest.raises(SecFirstProviderError, match="SEC_CANONICAL_OFFLINE_MISS"):
@@ -1075,3 +1104,33 @@ def test_isolation_audits_cutoff_quote_without_changing_scoring_recency(
         assert issue.observed_on == "2026-09-21"
     else:
         assert provider.market_quote_issues == ()
+
+
+@pytest.mark.parametrize(
+    "error_code",
+    ["YAHOO_SPLIT_CACHE_MISS_REQUIRES_NETWORK", "YAHOO_SPLIT_CACHE_PROVIDER_MISMATCH"],
+)
+def test_observation_pilot_only_classifies_expected_split_miss(
+    tmp_path: Path, error_code: str
+) -> None:
+    class Split(FakeSplitProvider):
+        def coverage(self, *args, **kwargs):
+            raise YahooSplitProviderError(error_code)
+
+    provider = make_sec_first_provider(
+        tmp_path=tmp_path, payload=_companyfacts(), market_provider=None, split_provider=Split()
+    )
+    cutoff = date(2026, 9, 22)
+    (record,) = provider.fundamentals(provider.universe("sp500", cutoff), cutoff)
+    quote = FakeMarketProvider().quotes(("AAPL",), cutoff)["AAPL"]
+    if error_code == "YAHOO_SPLIT_CACHE_MISS_REQUIRES_NETWORK":
+        market, admitted = _market_evidence(provider, record, quote)
+        assert admitted is None
+        assert market["quote"]["trading_day_age"] == 1
+        assert not market["quote"]["exact_cutoff"]
+        assert market["direct_market_cap"]["status"] == "NOT_PRESENT_IN_SOURCE"
+        assert market["splits"]["status"] == "NOT_RECOVERED"
+        assert market["market_cap"]["status"] == "NOT_RECOVERED"
+    else:
+        with pytest.raises(YahooSplitProviderError, match=error_code):
+            _market_evidence(provider, record, quote)
