@@ -16,11 +16,10 @@ The product direction and evidence contract are defined in the
 
 ## Development status — 2026-12-18
 
-**Research-only / DEMO_ONLY.** The verified development baseline is
-[`ced1520`](https://github.com/Jsantiagom11/qhapaq-finance/commit/ced15207d8a3052c2db9dc78de6afd381a087544)
-with [CI #231 passing](https://github.com/Jsantiagom11/qhapaq-finance/actions/runs/50320392093).
-The product currently focuses on reproducible equity discovery and evidence-aware company research,
-not automated portfolio decisions.
+**Research-only / DEMO_ONLY.** Diamond has been exercised on the S&P 500 with SEC and market
+evidence captured for the December 17, 2026 market cutoff. It can isolate issuer-level accounting
+rejections, keep a reproducible partial ranking, and use separately sealed evidence for offline
+observation research. Valuation retains its existing evidence requirements.
 
 ```text
 SEC fundamentals + market data
@@ -36,11 +35,40 @@ SEC fundamentals + market data
 | Capability | Implemented surface | Evidence and boundary |
 | --- | --- | --- |
 | Fundamental discovery | Diamond, `screen`, `inspect`, `funnel` | Financial features, peer percentiles, archetypes, ranking and exclusion diagnostics. Historical real-universe acceptance exists. |
-| Reproducible opportunity reports | `opportunities`, `opportunity`, CandidateSet, snapshot manifests | Seal and replay cached inputs; preserve candidate identity, order, hashes, determinant factors, weaknesses and evidence limitations. |
+| Reproducible opportunity reports | `opportunities`, `opportunity`, CandidateSet, snapshot manifests | Seal and replay cached inputs with explicit coverage. A partial seal remains `INCOMPLETE` and its CandidateSet is restricted to research. |
+| Observation evidence pilot | `tools/acquire_observation_evidence.py`, `tools/observation_supplement.py`, `tools/build_observation_pilot.py` | Resume SEC and split acquisition from cache, seal the supplement independently, and replay filing-level provenance and available metrics offline. |
 | Company analysis | `analyze`, `shortlist`, `research` | Bounded evidence-aware analysis and explicit blocked states; frozen QCOM report and Executive integration fixtures are validated. |
 | SEC and accounting | `sec plan-filings`, canonical acquisition/gates, filing fallback, Knowledge Time | Filing provenance, canonical pretax/debt/working-capital handling, temporal eligibility reference and historical replay. Knowledge Time remains DEMO_ONLY. |
 | Conditional valuation | `reverse-dcf`, valuation and Executive goal-seek functions | Calculation and scenario contracts exist. A complete admissible valuation is not demonstrated for the archived shortlist. |
 | Existing research tools | `tearsheet`, momentum baseline, `universe`, `dashboard` | ECB reproducibility demonstration, methodological momentum backtest, registry and bounded offline company reports. |
+
+### Verified S&P 500 research cutoff · 2026-12-17
+
+| Universe | Officially rankable | Excluded after evaluation | Blocked before evaluation |
+| ---: | ---: | ---: | ---: |
+| 503 | 76 | 284 | 143 |
+
+Diamond's first five were **UBER, RMD, CNC, DECK and DXCM**. The sealed report reconciles all
+503 securities and preserves each issuer rejection with its SEC provenance. CARR's prior-session
+quote is recorded separately from its accounting rejection.
+
+Across 92 priority securities selected from the blocked group, the complementary evidence pilot
+recovered 75 usable market capitalizations and 75 normalized FCF yields, including seven negative
+yields. Twenty-one had all eleven debt-independent factors and 20 also met the methodology and
+fundamentals recency requirements.
+
+The offline equal-weight experiment formed a 25-security complete sample, including 20 previously
+blocked issuers. **BKNG, AVGO, ADI, NFLX and RTX** led the experiment. Four securities had a position
+in both rankings. Their relative order had Spearman **0.80**. The experimental Top 10 held its
+composition in **24 of 25** leave-one-issuer-out runs after accounting for the removed issuer.
+
+The experiment is a complementary research view for this cutoff. It uses one global peer group,
+favors issuers with complete comparable share evidence, and shares no Top 10 members with official
+Diamond. Twenty-five complete cases and four common positions provide limited evidence about
+generality. The official scoring, CandidateSet and valuation gates retain their existing behavior.
+The historical cutoff carries limited point-in-time assurance.
+
+[Reproduction commands, snapshot and supplement identities](docs/engineering/december-2026-observation-replay.md)
 
 ### Archived Economic Intelligence MVP
 
@@ -68,16 +96,18 @@ canonical observations. A separate local documentary replay reconciled 353 SEC o
 354th was a market-cap observation. **This is not filing-native or STRICT_V1 point-in-time certification.**
 
 The archived MVP and acquisition receipts require their original local frozen data; generated reports
-and acquisition caches are not included as repository fixtures. Current live discovery, complete
-valuation coverage, observed portfolio ingestion and portfolio optimization remain unproven or
-unimplemented. The canonical direction remains in [the product specification](docs/PRODUCT_SPEC.md).
+and acquisition caches are kept outside the repository. The December run demonstrates historical
+discovery with captured provider evidence. Complete valuation coverage, observed portfolio ingestion
+and portfolio optimization remain unproven or unimplemented. The canonical direction remains in
+[the product specification](docs/PRODUCT_SPEC.md).
 
 ### Engineering verification
 
 - CPython **3.15.3** and uv **0.14.0**; one pinned runtime in CI.
-- 1,221 tests reported passing locally; the remote CI at the verified baseline completed pytest,
-  Ruff, mypy, the lockfile and publication guard, and the deterministic QCOM render.
-- Local archived replay reproduced the MVP JSON/Markdown and documentary matrix byte-for-byte.
+- The local branch acceptance suite has 1,234 passing tests. The checks cover formatting, lint,
+  mypy, the lockfile, publication guard and deterministic QCOM render.
+- Offline verification reproduced the November and December Opportunities JSON and Markdown
+  byte-for-byte. The documented experiment reproduced its results JSON and ranking CSV byte-for-byte.
 
 Local benchmark medians before and after the modernization, using the same Python 3.15.3 runtime,
 dependencies and data (not production measurements):

@@ -440,8 +440,9 @@ def _ficha(
     if cap_observation:
         evidence.append(_evidence_row(cap_observation))
 
-    features = _feature_values(derive_financial_features(record))
-    metrics = asdict(derive_financial_features(record).metrics)
+    financial = derive_financial_features(record)
+    features = _feature_values(financial)
+    metrics = asdict(financial.metrics)
     dependencies = {}
     for name, inputs in _FEATURE_EVIDENCE_METRICS.items():
         missing = sorted(set(inputs) - {o.metric_id for o in record.observations})

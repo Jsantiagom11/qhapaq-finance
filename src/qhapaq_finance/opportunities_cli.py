@@ -70,17 +70,6 @@ class _AuditedProvider(Protocol):
     ) -> tuple[FundamentalRecord, ...]: ...
 
 
-def _ranked_security_ids(run: FunnelRun) -> tuple[str, ...]:
-    identifiers: list[str] = []
-    for result in run.evaluated_results or run.results:
-        if result.archetypes.research_priority is None:
-            continue
-        if result.source_security is None:
-            raise OpportunityCommandError("SOURCE_SECURITY_REQUIRED")
-        identifiers.append(result.source_security.security_id)
-    return tuple(identifiers)
-
-
 def _require_offline_run(run: FunnelRun) -> None:
     if run.metadata.provider_requests != 0:
         raise OpportunityCommandError("OFFLINE_PROVIDER_REQUEST_DETECTED")
@@ -118,13 +107,12 @@ def _verify_replay(
     run: FunnelRun,
     manifest: DiamondSnapshotManifest,
 ) -> None:
-    ranked_ids = _ranked_security_ids(run)
-    _, _, coverage = snapshot_run_state(
+    dataset_identity, ranked_ids, coverage = snapshot_run_state(
         run, cutoff=manifest.cutoff, offline_error="SNAPSHOT_REPLAY_NOT_OFFLINE"
     )
     if manifest.coverage is not None and coverage != manifest.coverage:
         raise OpportunityCommandError("SNAPSHOT_REPLAY_MISMATCH")
-    if run.metadata.dataset_identity != manifest.dataset_identity:
+    if dataset_identity != manifest.dataset_identity:
         raise OpportunityCommandError("SNAPSHOT_REPLAY_MISMATCH")
     if len(ranked_ids) != manifest.ranked_count:
         raise OpportunityCommandError("SNAPSHOT_REPLAY_MISMATCH")
@@ -174,8 +162,6 @@ def _load_or_seal(
         universe_id=universe_id,
         cutoff=cutoff,
     )
-    if replay.metadata.dataset_identity != source_run.metadata.dataset_identity:
-        raise OpportunityCommandError("SNAPSHOT_REPLAY_MISMATCH")
     manifest = finalize_snapshot(
         staged,
         replay=replay,
