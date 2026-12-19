@@ -30,6 +30,27 @@ ISSUED = "CommonStockSharesIssued"
 TREASURY = "TreasuryStockCommonShares"
 
 
+class SupplementGap(ValueError):
+    """An individual issuer's evidence is missing or fails reconciliation."""
+
+
+def latest_annual_period(submissions: dict[str, Any], cutoff: date) -> date | None:
+    recent = submissions["filings"]["recent"]
+    close = datetime.combine(cutoff, time(16), ZoneInfo("America/New_York"))
+    return max(
+        (
+            date.fromisoformat(recent["reportDate"][i])
+            for i, form in enumerate(recent["form"])
+            if form in {"10-K", "20-F", "40-F"}
+            and recent["reportDate"][i]
+            and recent["filingDate"][i] <= cutoff.isoformat()
+            and (accepted := datetime.fromisoformat(recent["acceptanceDateTime"][i])).tzinfo
+            and accepted <= close
+        ),
+        default=None,
+    )
+
+
 def _digest(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
@@ -73,17 +94,23 @@ class ObservationSupplement:
             or sha256_canonical_json(document) != self.identity
         ):
             raise ValueError("SUPPLEMENT_SEAL_MISMATCH")
+        self.cohort = None
+        if (self.root / "cohort.json").is_file():
+            self.cohort = tuple(json.loads((self.root / "cohort.json").read_text()))
         self.cache = DiamondCache(self.root / "splits")
         self.splits = YahooSplitAdjustmentProvider(client=None, cache=self.cache)
 
     def interval(self, record: FundamentalRecord, quote: MarketQuote, start: date) -> SplitCoverage:
         """Verify a single listed common class and the exact frozen close against the chart."""
         cik = record.issuer_id.removeprefix("sec-cik:")
-        submissions = json.loads((self.root / record.ticker / "submissions.json").read_text())
+        path = self.root / record.ticker / "submissions.json"
+        if not path.is_file():
+            raise SupplementGap("SUPPLEMENT_SUBMISSIONS_NOT_RECOVERED")
+        submissions = json.loads(path.read_text())
         url = self.splits._url(record.ticker, start, quote.observed_on)
         entry = self.cache.load(url)
         if entry is None:
-            raise ValueError(f"SUPPLEMENT_INTERVAL_MISSING:{record.ticker}")
+            raise SupplementGap("SUPPLEMENT_INTERVAL_NOT_RECOVERED")
         payload: Any = entry.payload
         chart = payload["chart"]["result"][0]
         meta = chart["meta"]
@@ -96,24 +123,57 @@ class ObservationSupplement:
                 chart["timestamp"], chart["indicators"]["quote"][0]["close"], strict=True
             )
         }
+        if str(submissions["cik"]).zfill(10) != cik:
+            raise ValueError(f"SUPPLEMENT_ISSUER_IDENTITY_MISMATCH:{record.ticker}")
+        if meta["symbol"].replace("-", ".") != record.ticker:
+            raise SupplementGap("SUPPLEMENT_QUOTE_SYMBOL_MISMATCH")
+        if submissions["tickers"] != [record.ticker] or submissions["exchanges"] != [exchange]:
+            raise SupplementGap("SUPPLEMENT_LISTED_CLASS_OR_EXCHANGE_UNRESOLVED")
         if (
-            str(submissions["cik"]).zfill(10) != cik
-            or submissions["tickers"] != [record.ticker]
-            or submissions["exchanges"] != [exchange]
-            or meta["symbol"] != record.ticker
-            or meta["instrumentType"] != "EQUITY"
+            meta["instrumentType"] != "EQUITY"
             or meta["currency"] != quote.currency
             or points.get(quote.observed_on) is None
             or abs(points[quote.observed_on] - quote.price) > 0.005
         ):
-            raise ValueError(f"SUPPLEMENT_CLASS_OR_CLOSE_MISMATCH:{record.ticker}")
+            raise SupplementGap("SUPPLEMENT_PRICE_BASIS_UNRESOLVED")
         return self.splits.coverage(record.ticker, start, quote.observed_on, record.data_as_of)
+
+    def require_latest_annual(self, record: FundamentalRecord, end: date) -> None:
+        path = self.root / record.ticker / "submissions.json"
+        if not path.is_file():
+            raise SupplementGap("SUPPLEMENT_SUBMISSIONS_NOT_RECOVERED")
+        latest = latest_annual_period(json.loads(path.read_text()), record.data_as_of)
+        if latest is None:
+            raise SupplementGap("SUPPLEMENT_LATEST_ANNUAL_NOT_RECOVERED")
+        if end != latest:
+            raise SupplementGap("SUPPLEMENT_FY1_PERIOD_DIFFERS_FROM_LATEST_ANNUAL")
+
+    def require_share_publication(
+        self, record: FundamentalRecord, facts: tuple[RawFact, ...]
+    ) -> None:
+        same_day = {fact.accession for fact in facts if fact.filing_date == record.data_as_of}
+        if not same_day:
+            return
+        recent = json.loads((self.root / record.ticker / "submissions.json").read_text())[
+            "filings"
+        ]["recent"]
+        close = datetime.combine(record.data_as_of, time(16), ZoneInfo("America/New_York"))
+        available = {
+            accession
+            for accession, accepted_text in zip(
+                recent["accessionNumber"], recent["acceptanceDateTime"], strict=True
+            )
+            if (accepted := datetime.fromisoformat(accepted_text)).tzinfo and accepted <= close
+        }
+        if not same_day <= available:
+            raise SupplementGap("SUPPLEMENT_SHARE_PUBLICATION_AFTER_CLOSE_OR_UNVERIFIED")
 
     def annual_facts(self, record: FundamentalRecord, end: date) -> tuple[RawFact, ...]:
         root = self.root / record.ticker
         # The original annual filing establishes the pre-event basis. Later comparatives
         # are considered only where both underlying share counts agree at exact precision.
-        captures = json.loads((root / "captures.json").read_text())
+        captures_path = root / "captures.json"
+        captures = json.loads(captures_path.read_text()) if captures_path.is_file() else []
         instances = root / "instances.json"
         rows = (
             json.loads(instances.read_text())
@@ -124,6 +184,8 @@ class ObservationSupplement:
                 if row["form"] == "10-K" and row["report_date"] == end.isoformat()
             ]
         )
+        if not rows:
+            raise SupplementGap("SUPPLEMENT_ANNUAL_FILING_NOT_RECOVERED")
         submissions = json.loads((root / "submissions.json").read_text())["filings"]["recent"]
         indexes = {accession: i for i, accession in enumerate(submissions["accessionNumber"])}
         facts: list[RawFact] = []
@@ -189,9 +251,9 @@ def outstanding(facts: tuple[RawFact, ...]) -> tuple[float, tuple[RawFact, ...],
         group = by_filing.setdefault(fact.accession, {})
         previous = group.setdefault(fact.concept, fact)
         if previous.value != fact.value:
-            raise ValueError("CONFLICTING_SHARE_FACTS_IN_FILING")
+            raise SupplementGap("CONFLICTING_SHARE_FACTS_IN_FILING")
     if not by_filing:
-        raise ValueError("EXACT_OUTSTANDING_SHARE_EVIDENCE_MISSING")
+        raise SupplementGap("EXACT_OUTSTANDING_SHARE_EVIDENCE_MISSING")
     latest = list(by_filing.values())[-1]
     direct = latest.get(OUTSTANDING)
     if (
@@ -202,7 +264,7 @@ def outstanding(facts: tuple[RawFact, ...]) -> tuple[float, tuple[RawFact, ...],
         return direct.value, (direct,), "REPORTED_OUTSTANDING"
     issued, treasury = latest.get(ISSUED), latest.get(TREASURY)
     if issued is None or treasury is None or issued.end != treasury.end:
-        raise ValueError("ISSUED_AND_TREASURY_EVIDENCE_INCOMPLETE")
+        raise SupplementGap("ISSUED_AND_TREASURY_EVIDENCE_INCOMPLETE")
     result = issued.value - treasury.value
     if (
         not 0 <= treasury.value < issued.value
@@ -214,7 +276,7 @@ def outstanding(facts: tuple[RawFact, ...]) -> tuple[float, tuple[RawFact, ...],
         )
         or (direct is not None and direct.value != result)
     ):
-        raise ValueError("OUTSTANDING_SHARES_DO_NOT_RECONCILE")
+        raise SupplementGap("OUTSTANDING_SHARES_DO_NOT_RECONCILE")
     inputs = (issued, treasury) if direct is None else (direct, issued, treasury)
     return result, inputs, "ISSUED_LESS_TREASURY"
 

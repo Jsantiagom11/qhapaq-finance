@@ -1134,3 +1134,46 @@ def test_observation_pilot_only_classifies_expected_split_miss(
     else:
         with pytest.raises(YahooSplitProviderError, match=error_code):
             _market_evidence(provider, record, quote)
+
+
+@pytest.mark.parametrize("age_days", [130, 131])
+def test_supplement_rejects_old_share_denominator(tmp_path: Path, age_days: int) -> None:
+    from dataclasses import replace
+    from datetime import timedelta
+
+    from tools.observation_supplement import ObservationSupplement
+
+    class VerifiedInterval:
+        def interval(self, record, quote, start):
+            return SplitCoverage(record.ticker, start, quote.observed_on, 1.0, "test", "sealed")
+
+        def require_share_publication(self, record, facts):
+            return None
+
+    provider = make_sec_first_provider(
+        tmp_path=tmp_path,
+        payload=_companyfacts(),
+        market_provider=None,
+        split_provider=FakeSplitProvider(),
+    )
+    cutoff = date(2026, 9, 22)
+    (record,) = provider.fundamentals(provider.universe("sp500", cutoff), cutoff)
+    quote = FakeMarketProvider().quotes(("AAPL",), cutoff)["AAPL"]
+    observations = tuple(
+        replace(o, period_end=quote.observed_on - timedelta(days=age_days))
+        if o.metric_id == "shares_outstanding_latest"
+        else o
+        for o in record.observations
+    )
+    assert observations != record.observations
+    market, admitted = _market_evidence(
+        provider,
+        replace(record, observations=observations),
+        quote,
+        cast(ObservationSupplement, VerifiedInterval()),
+    )
+    if age_days == 130:
+        assert admitted is not None and market["market_cap"]["status"] == "ADMITTED"
+    else:
+        assert admitted is None
+        assert market["market_cap"]["reason"] == "SUPPLEMENT_SHARE_OBSERVATION_STALE"

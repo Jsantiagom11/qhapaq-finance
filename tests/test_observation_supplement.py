@@ -10,6 +10,7 @@ from tools.observation_supplement import (
     OUTSTANDING,
     TREASURY,
     ObservationSupplement,
+    latest_annual_period,
     outstanding,
     seal,
 )
@@ -75,3 +76,22 @@ def test_supplement_seal_binds_parent_and_exact_inventory(tmp_path: Path) -> Non
     source.write_text("changed")
     with pytest.raises(ValueError, match="SUPPLEMENT_SEAL_MISMATCH"):
         ObservationSupplement(root, report)
+
+
+def test_latest_annual_reference_uses_only_filings_public_by_close() -> None:
+    submissions = {
+        "filings": {
+            "recent": {
+                "form": ["10-Q", "10-K", "10-K", "20-F"],
+                "reportDate": ["2026-11-30", "2026-10-31", "2026-09-30", "2025-12-31"],
+                "filingDate": ["2026-12-16", "2026-12-17", "2026-12-17", "2026-02-02"],
+                "acceptanceDateTime": [
+                    "2026-12-16T20:00:00Z",
+                    "2026-12-17T21:01:00Z",
+                    "2026-12-17T20:59:00Z",
+                    "2026-02-02T20:30:00Z",
+                ],
+            }
+        }
+    }
+    assert latest_annual_period(submissions, date(2026, 12, 17)) == date(2026, 9, 30)
