@@ -29,6 +29,7 @@ from qhapaq_finance.financial_canonicalization import PeriodKind, RawFact
 from qhapaq_finance.financial_promotion import FinancialPromotionError
 from qhapaq_finance.opportunities import _FEATURE_EVIDENCE_METRICS, _evidence_row
 from qhapaq_finance.opportunities_cli import _load_report
+from tools.observation_supplement import ObservationSupplement, coverage_row, outstanding
 
 TICKERS = ("MMM", "BKNG", "CRH", "CARR", "ADI", "RTX", "MOS")
 CUTOFF = date(2026, 12, 17)
@@ -116,6 +117,7 @@ def _market_evidence(
     provider: SecFirstProvider,
     record: FundamentalRecord,
     quote: MarketQuote,
+    supplement: ObservationSupplement | None = None,
 ) -> tuple[dict[str, Any], MarketQuote | None]:
     shares = observation(record, "shares_outstanding_latest", FiscalSlot.LATEST)
     age = _business_day_age(quote.observed_on, record.data_as_of)
@@ -131,8 +133,12 @@ def _market_evidence(
         assert split_provider is not None
         interval = {"start": shares.period_end.isoformat(), "end": quote.observed_on.isoformat()}
         try:
-            splits = split_provider.coverage(
-                record.ticker, shares.period_end, quote.observed_on, record.data_as_of
+            splits = (
+                supplement.interval(record, quote, shares.period_end)
+                if supplement is not None
+                else split_provider.coverage(
+                    record.ticker, shares.period_end, quote.observed_on, record.data_as_of
+                )
             )
         except YahooSplitProviderError as exc:
             if str(exc) != "YAHOO_SPLIT_CACHE_MISS_REQUIRES_NETWORK":
@@ -145,6 +151,11 @@ def _market_evidence(
                 "EXACT_INTERVAL_CHECKSUM_VERIFIED",
                 source_identity=splits.source_identity,
                 cumulative_factor=splits.cumulative_factor,
+                **(
+                    {"event_dates": [day.isoformat() for day in splits.event_dates]}
+                    if supplement
+                    else {}
+                ),
                 **interval,
             )
     decision = derive_safe_market_cap(
@@ -157,6 +168,8 @@ def _market_evidence(
         cap = _status("POLICY_REJECTED", "MARKET_CURRENCY_MISMATCH")
     elif age is None or age > 3:
         cap = _status("POLICY_REJECTED", "MARKET_DATA_STALE")
+    elif supplement is not None and splits is not None and splits.event_dates:
+        cap = _status("POLICY_REJECTED", "NON_IDENTITY_PRICE_BASIS_REQUIRES_RECONCILIATION")
     elif decision.market_cap is not None:
         cap = _status("ADMITTED", "SAFE_MARKET_CAP", value=decision.market_cap)
     elif split_status["status"] == "NOT_RECOVERED":
@@ -190,6 +203,7 @@ def _ficha(
     security: SecurityRef,
     rejected: dict[str, Any],
     quote: MarketQuote,
+    supplement: ObservationSupplement | None = None,
 ) -> dict[str, Any]:
     cik = security.issuer_id.removeprefix("sec-cik:")
     manifest = provider.evidence_store.resolve(cik, CUTOFF).manifest
@@ -242,7 +256,7 @@ def _ficha(
         ),
     )
     record = replace(selected, observations=snapshot.observations)
-    market, admitted_quote = _market_evidence(provider, record, quote)
+    market, admitted_quote = _market_evidence(provider, record, quote, supplement)
     if admitted_quote is not None:
         record = provider._build_record(
             security, company=metadata, snapshot=snapshot, quote=admitted_quote, as_of=CUTOFF
@@ -269,6 +283,68 @@ def _ficha(
                 "research_metric_input": trace.observation in snapshot.observations,
             }
         )
+    if supplement is not None:
+        annual_key = "shares_outstanding_fy1_end:FY1"
+        end = date.fromisoformat(shares[annual_key]["required_period_end"])
+        basis = supplement.interval(record, quote, end)
+        recent = observation(record, "shares_outstanding_latest", FiscalSlot.LATEST)
+        market["fy1_price_basis"] = coverage_row(basis)
+        if (
+            recent is None
+            or admitted_quote is None
+            or end in basis.event_dates
+            or any(day >= recent.period_end for day in basis.event_dates)
+        ):
+            raise ValueError(f"SUPPLEMENT_UNRESOLVED_SHARE_BASIS:{record.ticker}")
+        previous = observation(record, "shares_outstanding_fy1_end", FiscalSlot.FY1)
+        if previous is None:
+            raw, annual_inputs, method = outstanding(supplement.annual_facts(record, end))
+            comparable = raw * basis.cumulative_factor
+            annual = replace(
+                recent,
+                metric_id="shares_outstanding_fy1_end",
+                fiscal_slot=FiscalSlot.FY1,
+                period_end=end,
+                value=comparable,
+                source_identity=annual_inputs[0].source_identity,
+            )
+            record = replace(record, observations=(*record.observations, annual))
+            shares[annual_key] = _status(
+                "ADMITTED",
+                method,
+                value=comparable,
+                reported_pre_adjustment_value=raw,
+                required_period_end=end.isoformat(),
+                split_factor=basis.cumulative_factor,
+            )
+            evidence.append(
+                {
+                    **_evidence_row(annual),
+                    "admission_status": "ADMITTED",
+                    "research_metric_input": True,
+                    "source_filings": [
+                        {"accession": a, "filed": d}
+                        for a, d in sorted(
+                            {(x.accession, x.filing_date.isoformat()) for x in annual_inputs}
+                        )
+                    ],
+                    "source_facts": [
+                        {
+                            "concept": x.concept,
+                            "value": x.value,
+                            "fact_id": x.fact_id,
+                            "source_identity": x.source_identity,
+                        }
+                        for x in annual_inputs
+                    ],
+                    "derivation_kind": method,
+                    "split_evidence_identity": basis.source_identity,
+                    "reported_pre_adjustment_value": raw,
+                }
+            )
+        elif basis.event_dates:
+            raise ValueError(f"SUPPLEMENT_FY1_ALREADY_REPORTED_BASIS_UNVERIFIED:{record.ticker}")
+
     cap_observation = observation(record, "market_cap", FiscalSlot.LATEST)
     if cap_observation:
         evidence.append(_evidence_row(cap_observation))
@@ -312,6 +388,7 @@ def _ficha(
         "ttm_period_end": record.fundamental_period_end.isoformat(),
         "scope": "OFFLINE_RESEARCH_ONLY",
         "valuation": "BLOCKED",
+        **({"supplement_id": supplement.identity} if supplement is not None else {}),
         "source": {
             "provider": "SEC Company Facts",
             "url": manifest.request_identity,
@@ -385,6 +462,15 @@ def _markdown(f: dict[str, Any]) -> str:
         row = f["market"][name]
         interval = f" ({row['start']} a {row['end']})" if "start" in row else ""
         lines.append(f"- {name} · {status(row)}{interval}")
+    if "supplement_id" in f:
+        basis = f["market"]["fy1_price_basis"]
+        lines.extend(
+            [
+                f"- Factor de ajuste desde FY1: {basis['cumulative_factor']:.6g}. "
+                f"Eventos: {', '.join(basis['event_dates']) or 'ninguno'}.",
+                f"- Expediente complementario: `{f['supplement_id']}`.",
+            ]
+        )
     lines.extend(["", "## Dependencias y ausencias", ""])
     lines.extend(
         f"- Deuda {row['fiscal_slot']} al {row['period_end']} · {status(row)}"
@@ -431,10 +517,18 @@ def _markdown(f: dict[str, Any]) -> str:
     return "\n".join(lines) + "\n"
 
 
-def write_pilot(report_path: Path, output: Path) -> list[dict[str, Any]]:
+def write_pilot(
+    report_path: Path, output: Path, supplement_root: Path | None = None
+) -> list[dict[str, Any]]:
     report_path, output = report_path.resolve(), output.resolve()
     if output.is_relative_to(report_path.parent) or report_path.is_relative_to(output):
         raise ValueError("OBSERVATION_PILOT_OUTPUT_OVERLAPS_SEALED_REPORT")
+    supplement = None
+    if supplement_root is not None:
+        supplement_root = supplement_root.resolve()
+        if output.is_relative_to(supplement_root / "evidence"):
+            raise ValueError("OBSERVATION_PILOT_OUTPUT_OVERLAPS_SUPPLEMENT")
+        supplement = ObservationSupplement(supplement_root, report_path)
     report = cast(dict[str, Any], _load_report(report_path))
     if report.get("cutoff") != CUTOFF.isoformat() or report.get("universe_id") != "sp500":
         raise ValueError("OBSERVATION_PILOT_WRONG_CUTOFF_OR_UNIVERSE")
@@ -451,7 +545,13 @@ def write_pilot(report_path: Path, output: Path) -> list[dict[str, Any]]:
     assert market_provider is not None
     quotes = market_provider.quotes(tuple(universe), CUTOFF)
     fichas = [
-        _ficha(provider, universe[ticker], rejects[universe[ticker].security_id], quotes[ticker])
+        _ficha(
+            provider,
+            universe[ticker],
+            rejects[universe[ticker].security_id],
+            quotes[ticker],
+            supplement,
+        )
         for ticker in TICKERS
     ]
     if provider.provider_requests:
@@ -514,8 +614,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--report", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument("--supplement", type=Path)
     args = parser.parse_args(argv)
-    fichas = write_pilot(args.report, args.output)
+    fichas = write_pilot(args.report, args.output, args.supplement)
     print(f"fichas={len(fichas)} output={args.output}")
     return 0
 
