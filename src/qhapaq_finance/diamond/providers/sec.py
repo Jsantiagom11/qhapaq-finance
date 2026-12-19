@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import replace
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Protocol
@@ -14,6 +15,8 @@ from ..contracts import (
     FiscalSlot,
     FundamentalObservation,
     FundamentalRecord,
+    IssuerRejection,
+    MarketQuoteIssue,
     Methodology,
     PeriodKind,
     SecurityRef,
@@ -30,6 +33,7 @@ from .market import (
 from .sec_canonical import (
     CanonicalIssuerCache,
     CanonicalIssuerSnapshot,
+    IssuerAccountingRejection,
     SecCanonicalError,
     canonicalize_issuer,
 )
@@ -108,6 +112,7 @@ class SecFirstProvider:
         refresh: bool = False,
         offline: bool = False,
         prefer_fresh_revenue: bool = False,
+        isolate_issuers: bool = False,
         sec_client: SecHttpClient | None = None,
         sec_cache: DiamondCache | None = None,
     ) -> None:
@@ -140,6 +145,14 @@ class SecFirstProvider:
         self._refresh = refresh
         self._offline = offline
         self._prefer_fresh_revenue = prefer_fresh_revenue
+        self._isolate_issuers = isolate_issuers
+        self._issuer_rejections: dict[str, IssuerRejection] = {}
+        self.market_quote_issues: tuple[MarketQuoteIssue, ...] = ()
+        self._verified_canonical_absences = 0
+
+    @property
+    def issuer_rejections(self) -> tuple[IssuerRejection, ...]:
+        return tuple(self._issuer_rejections[key] for key in sorted(self._issuer_rejections))
 
     @property
     def provider_requests(self) -> int:
@@ -168,15 +181,18 @@ class SecFirstProvider:
 
     @property
     def cache_misses(self) -> int:
-        return sum(
-            _counter(provider, "cache_misses")
-            for provider in (
-                self._universe_provider,
-                self.evidence_store,
-                self.canonical_cache,
-                self._market_provider,
-                self._split_provider,
+        return (
+            sum(
+                _counter(provider, "cache_misses")
+                for provider in (
+                    self._universe_provider,
+                    self.evidence_store,
+                    self.canonical_cache,
+                    self._market_provider,
+                    self._split_provider,
+                )
             )
+            - self._verified_canonical_absences
         )
 
     @property
@@ -209,6 +225,8 @@ class SecFirstProvider:
     ) -> tuple[FundamentalRecord, ...]:
         if history_years < 1:
             raise ValueError("history_years must be positive")
+        self._issuer_rejections.clear()
+        self.market_quote_issues = ()
         try:
             quotes = (
                 self._market_provider.quotes(tuple(item.ticker for item in securities), as_of)
@@ -216,7 +234,20 @@ class SecFirstProvider:
                 else {}
             )
         except MarketProviderError:
+            if self._isolate_issuers:
+                raise
             quotes = {}
+        if self._isolate_issuers:
+            self.market_quote_issues = tuple(
+                MarketQuoteIssue(
+                    security_id=security.security_id,
+                    diagnostic="MARKET_QUOTE_BEFORE_CUTOFF" if quote else "MARKET_QUOTE_MISSING",
+                    observed_on=quote.observed_on.isoformat() if quote else None,
+                    source_identity=quote.source_identity if quote else None,
+                )
+                for security in sorted(securities, key=lambda item: item.security_id)
+                if (quote := quotes.get(security.ticker)) is None or quote.observed_on < as_of
+            )
 
         snapshots_by_cik: dict[str, CanonicalIssuerSnapshot | None] = {}
         records: list[FundamentalRecord] = []
@@ -236,6 +267,12 @@ class SecFirstProvider:
                 )
             snapshot = snapshots_by_cik[cik]
             if snapshot is None:
+                rejection = self._issuer_rejections.get(security.issuer_id)
+                if rejection is not None:
+                    self._issuer_rejections[security.issuer_id] = replace(
+                        rejection,
+                        security_ids=tuple(sorted((*rejection.security_ids, security.security_id))),
+                    )
                 continue
             records.append(
                 self._build_record(
@@ -297,7 +334,7 @@ class SecFirstProvider:
                 return updated
             return snapshot
 
-        if self._offline:
+        if self._offline and not self._isolate_issuers:
             raise SecFirstProviderError("SEC_CANONICAL_OFFLINE_MISS")
 
         facts = (
@@ -305,16 +342,45 @@ class SecFirstProvider:
             if resolved.facts is not None
             else self.evidence_store.load_facts(resolved.manifest)
         )
-        snapshot = canonicalize_issuer(
-            issuer_id=issuer_id,
-            cik=resolved.manifest.cik,
-            as_of=as_of,
-            history_years=history_years,
-            evidence_revision_sha256=revision,
-            facts=facts,
-        )
+        rejection: IssuerAccountingRejection | None = None
+        try:
+            snapshot = canonicalize_issuer(
+                issuer_id=issuer_id,
+                cik=resolved.manifest.cik,
+                as_of=as_of,
+                history_years=history_years,
+                evidence_revision_sha256=revision,
+                facts=facts,
+            )
+        except IssuerAccountingRejection as exc:
+            if not self._isolate_issuers:
+                raise
+            rejection = exc
+            snapshot = None
         if snapshot is None:
+            if self._isolate_issuers:
+                manifest = resolved.manifest
+                self._issuer_rejections[issuer_id] = IssuerRejection(
+                    issuer_id=issuer_id,
+                    security_ids=(),
+                    diagnostic=str(rejection) if rejection else "SEC_CANONICAL_UNAVAILABLE",
+                    metric=rejection.metric if rejection else None,
+                    period_end=(
+                        rejection.period_end.isoformat()
+                        if rejection and rejection.period_end
+                        else None
+                    ),
+                    source_url=manifest.request_identity,
+                    payload_sha256=manifest.payload_sha256,
+                    evidence_revision_sha256=revision,
+                    latest_in_scope_accession=manifest.latest_in_scope_accession,
+                )
+                if self._offline:
+                    # The verified SEC blob reproduced this absence without a canonical cache file.
+                    self._verified_canonical_absences += 1
             return None
+        if self._offline:
+            raise SecFirstProviderError("SEC_CANONICAL_OFFLINE_MISS")
         return self.canonical_cache.store(snapshot)
 
     def _build_record(
@@ -357,6 +423,8 @@ class SecFirstProvider:
                         as_of,
                     )
                 except MarketProviderError:
+                    if self._isolate_issuers:
+                        raise
                     split_coverage = None
 
             decision = derive_safe_market_cap(

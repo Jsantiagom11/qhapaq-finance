@@ -939,3 +939,139 @@ def test_offline_provider_reuses_fresh_revenue_alternative_without_writing_snaps
     assert store.load_facts_calls == (0 if scenario == "primary_fresh" else 1)
     assert provider.provider_requests == provider.cache_misses == 0
     assert {path: path.read_bytes() for path in tmp_path.rglob("*") if path.is_file()} == files
+
+
+def test_issuer_isolation_replays_debt_rejection_and_keeps_admitted_issuer(tmp_path: Path) -> None:
+    class Universe(TwoClassUniverse):
+        def universe(self, universe_id: str, as_of: date) -> tuple[SecurityRef, ...]:
+            return (
+                SecurityRef("MMM", "sp500:MMM", "sec-cik:0000066740"),
+                SecurityRef("MMMB", "sp500:MMMB", "sec-cik:0000066740"),
+                SecurityRef("AAPL", "sp500:AAPL", "sec-cik:0000320193"),
+            )
+
+    class SecClient(FakeSecClient):
+        def get(
+            self,
+            url: str,
+            *,
+            request_headers: Mapping[str, str] | None = None,
+            accepted_statuses: frozenset[int] = frozenset(),
+        ) -> SecResponse:
+            if not url.endswith("/CIK0000066740.json"):
+                return super().get(
+                    url, request_headers=request_headers, accepted_statuses=accepted_statuses
+                )
+            payload = _companyfacts()
+            payload["cik"] = 66740
+            facts = cast(dict, payload["facts"])
+            # 3M's observed failure: current borrowings cannot establish
+            # non-overlapping coverage with the admitted book debt components.
+            facts["us-gaap"]["DebtCurrent"] = {
+                "label": "Debt current",
+                "units": {
+                    "USD": [
+                        _instant(
+                            1_919_000_000,
+                            end="2024-12-31",
+                            filed="2025-02-15",
+                            fiscal_year=2024,
+                            fiscal_period="FY",
+                            form="10-K",
+                        )
+                    ]
+                },
+            }
+            self.calls.append((url, {}, frozenset()))
+            return SecResponse(200, {}, json.dumps(payload).encode())
+
+    def provider(client: SecClient | None) -> SecFirstProvider:
+        return SecFirstProvider(
+            universe_provider=Universe(),
+            market_provider=None,
+            evidence_store=SecEvidenceStore(
+                root=tmp_path / "sec",
+                client=client,
+                legacy_cache=None,
+                offline=client is None,
+            ),
+            canonical_cache=CanonicalIssuerCache(DiamondCache(tmp_path / "canonical")),
+            offline=client is None,
+            isolate_issuers=True,
+        )
+
+    cutoff = date(2026, 9, 22)
+    client = SecClient()
+    live = provider(client)
+    securities = live.universe("sp500", cutoff)
+    records = live.fundamentals(securities, cutoff)
+
+    assert [record.ticker for record in records] == ["AAPL"]
+    assert len(client.calls) == 2
+    (rejection,) = live.issuer_rejections
+    assert rejection.security_ids == ("sp500:MMM", "sp500:MMMB")
+    assert rejection.issuer_id == "sec-cik:0000066740"
+    assert rejection.diagnostic == "SEC_INSTANT_FACT_AMBIGUOUS"
+    assert rejection.metric == "total_debt"
+    assert rejection.period_end == "2024-12-31"
+    assert rejection.source_url.endswith("CIK0000066740.json")
+    assert len(rejection.payload_sha256) == 64
+
+    offline = provider(None)
+    assert offline.fundamentals(securities, cutoff) == records
+    assert offline.issuer_rejections == live.issuer_rejections
+    assert offline.provider_requests == offline.cache_misses == 0
+
+    (admitted_cache,) = (tmp_path / "canonical").glob("*.json")
+    admitted_cache.unlink()
+    with pytest.raises(SecFirstProviderError, match="SEC_CANONICAL_OFFLINE_MISS"):
+        provider(None).fundamentals(securities, cutoff)
+
+    blob = tmp_path / "sec" / "blobs" / f"{rejection.payload_sha256}.json"
+    blob.write_text("{}")
+    with pytest.raises(SecEvidenceError, match="SEC_BLOB_CHECKSUM_MISMATCH"):
+        provider(None).fundamentals(securities, cutoff)
+
+
+def test_isolation_still_propagates_systemic_market_failure(tmp_path: Path) -> None:
+    provider = SecFirstProvider(
+        universe_provider=FakeUniverse(),
+        market_provider=BlockedMarketProvider(),
+        sec_cache=DiamondCache(tmp_path / "sec"),
+        isolate_issuers=True,
+    )
+    cutoff = date(2026, 9, 22)
+    with pytest.raises(MarketProviderError, match="MARKET_PROVIDER_BLOCKED"):
+        provider.fundamentals(provider.universe("sp500", cutoff), cutoff)
+
+
+@pytest.mark.parametrize("quote_age", [0, 1])
+def test_isolation_audits_cutoff_quote_without_changing_scoring_recency(
+    tmp_path: Path, quote_age: int
+) -> None:
+    class Market(FakeMarketProvider):
+        def quotes(self, tickers: tuple[str, ...], as_of: date) -> dict[str, MarketQuote]:
+            from dataclasses import replace
+            from datetime import timedelta
+
+            original = super().quotes(tickers, as_of)
+            return {
+                "AAPL": replace(original["AAPL"], observed_on=as_of - timedelta(days=quote_age))
+            }
+
+    cutoff = date(2026, 9, 22)
+    provider = SecFirstProvider(
+        universe_provider=FakeUniverse(),
+        market_provider=Market(market_cap=100.0),
+        sec_client=FakeSecClient(),
+        sec_cache=DiamondCache(tmp_path / "sec"),
+        isolate_issuers=True,
+    )
+    (record,) = provider.fundamentals(provider.universe("sp500", cutoff), cutoff)
+    assert record.market_age_trading_days == quote_age
+    if quote_age:
+        (issue,) = provider.market_quote_issues
+        assert issue.diagnostic == "MARKET_QUOTE_BEFORE_CUTOFF"
+        assert issue.observed_on == "2026-09-21"
+    else:
+        assert provider.market_quote_issues == ()

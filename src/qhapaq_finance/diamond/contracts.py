@@ -193,3 +193,24 @@ class FundamentalRecord:
             if key in seen:
                 raise DiamondContractError("DUPLICATE_METRIC_SLOT")
             seen.add(key)
+
+
+@dataclass(frozen=True, slots=True)
+class IssuerRejection:
+    issuer_id: str
+    security_ids: tuple[str, ...]
+    diagnostic: str
+    metric: str | None
+    period_end: str | None
+    source_url: str
+    payload_sha256: str
+    evidence_revision_sha256: str
+    latest_in_scope_accession: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class MarketQuoteIssue:
+    security_id: str
+    diagnostic: str
+    observed_on: str | None
+    source_identity: str | None

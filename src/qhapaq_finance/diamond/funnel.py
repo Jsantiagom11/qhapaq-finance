@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import date
 from time import perf_counter
 
-from .contracts import FundamentalRecord
+from .contracts import FundamentalRecord, IssuerRejection, MarketQuoteIssue
 from .dataset_identity import dataset_identity
 from .engine import DiamondResult, evaluate_universe
 from .percentiles import DEFAULT_PERCENTILE_POLICY, PercentilePolicy
@@ -33,6 +33,14 @@ class FunnelRun:
     metadata: FunnelRunMetadata
     records: tuple[FundamentalRecord, ...] = ()
     evaluated_results: tuple[DiamondResult, ...] = ()
+    issuer_rejections: tuple[IssuerRejection, ...] = ()
+    market_quote_issues: tuple[MarketQuoteIssue, ...] = ()
+
+    def admission_audit(self) -> dict[str, object]:
+        return {
+            "issuer_rejections": [asdict(item) for item in self.issuer_rejections],
+            "market_quote_issues": [asdict(item) for item in self.market_quote_issues],
+        }
 
 
 def _ranked(
@@ -111,4 +119,6 @@ def run_funnel(
         ),
         records=records,
         evaluated_results=tuple(ranked),
+        issuer_rejections=getattr(provider, "issuer_rejections", ()),
+        market_quote_issues=getattr(provider, "market_quote_issues", ()),
     )

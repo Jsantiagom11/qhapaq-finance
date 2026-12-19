@@ -36,6 +36,7 @@ from .diamond.snapshot import (
     DiamondSnapshotManifest,
     finalize_snapshot,
     load_complete_snapshot,
+    snapshot_run_state,
     stage_snapshot,
 )
 from .opportunities import (
@@ -92,6 +93,7 @@ def _run_offline(
     *,
     universe_id: str,
     cutoff: date,
+    isolate_issuers: bool = True,
 ) -> tuple[_AuditedProvider, FunnelRun]:
     provider = cast(
         _AuditedProvider,
@@ -99,6 +101,7 @@ def _run_offline(
             cache_root,
             refresh=False,
             offline=True,
+            isolate_issuers=isolate_issuers,
         ),
     )
     run = run_funnel(
@@ -116,6 +119,11 @@ def _verify_replay(
     manifest: DiamondSnapshotManifest,
 ) -> None:
     ranked_ids = _ranked_security_ids(run)
+    _, _, coverage = snapshot_run_state(
+        run, cutoff=manifest.cutoff, offline_error="SNAPSHOT_REPLAY_NOT_OFFLINE"
+    )
+    if manifest.coverage is not None and coverage != manifest.coverage:
+        raise OpportunityCommandError("SNAPSHOT_REPLAY_MISMATCH")
     if run.metadata.dataset_identity != manifest.dataset_identity:
         raise OpportunityCommandError("SNAPSHOT_REPLAY_MISMATCH")
     if len(ranked_ids) != manifest.ranked_count:
@@ -137,11 +145,13 @@ def _load_or_seal(
             snapshot_root,
             universe_id=universe_id,
             cutoff=cutoff,
+            allow_sealed_partial=True,
         )
         replay_provider, replay = _run_offline(
             manifest.cache_root,
             universe_id=universe_id,
             cutoff=cutoff,
+            isolate_issuers=bool(manifest.coverage and manifest.coverage.admission_audit_sha256),
         )
         _verify_replay(replay, manifest)
         return manifest, replay_provider, replay
@@ -230,7 +240,7 @@ def run_opportunities(arguments: list[str]) -> None:
         parser.error(str(exc))
 
     payload = report.to_dict()
-    print("status=COMPLETE")
+    print(f"status={manifest.status.value}")
     print(f"cutoff={payload['cutoff']}")
     print(f"selected={payload['summary']['selected_count']}")
     print(f"snapshot={manifest.root / MANIFEST_NAME}")
@@ -282,13 +292,15 @@ def _validated_candidate_set(
         )
         if len(candidate_set.candidates) != len(raw_candidates):
             raise OpportunityCommandError("OPPORTUNITY_REPORT_INVALID")
-        candidate_set.require_production_reproducible()
+        if manifest.status is SnapshotStatus.COMPLETE:
+            candidate_set.require_production_reproducible()
         if raw.get("candidate_set_id") != candidate_set.candidate_set_id:
             raise OpportunityCommandError("OPPORTUNITY_REPORT_CANDIDATE_SET_MISMATCH")
     except (KeyError, TypeError, ValueError, CandidateSetError) as exc:
         raise OpportunityCommandError("OPPORTUNITY_REPORT_INVALID") from exc
     if (
         candidate_set.snapshot.snapshot_id != manifest.snapshot_id
+        or candidate_set.snapshot.status is not manifest.status
         or candidate_set.dataset_identity != manifest.dataset_identity
         or candidate_set.universe_id != manifest.universe_id
         or candidate_set.cutoff != manifest.cutoff
@@ -334,18 +346,25 @@ def _load_report(path: Path) -> dict[str, object]:
     if payload.get("schema_version") != OPPORTUNITY_REPORT_SCHEMA_VERSION:
         raise OpportunityCommandError("OPPORTUNITY_REPORT_SCHEMA_UNSUPPORTED")
     try:
-        manifest = load_complete_snapshot(path.parent / "snapshot")
+        manifest = load_complete_snapshot(path.parent / "snapshot", allow_sealed_partial=True)
     except DiamondSnapshotError as exc:
         raise OpportunityCommandError("OPPORTUNITY_REPORT_SNAPSHOT_INVALID") from exc
     snapshot = payload.get("snapshot")
     if (
         not isinstance(snapshot, dict)
         or snapshot.get("snapshot_id") != manifest.snapshot_id
+        or snapshot.get("status") != manifest.status.value
         or payload.get("dataset_identity") != manifest.dataset_identity
         or payload.get("universe_id") != manifest.universe_id
         or payload.get("cutoff") != manifest.cutoff.isoformat()
     ):
         raise OpportunityCommandError("OPPORTUNITY_REPORT_SNAPSHOT_MISMATCH")
+    if manifest.coverage and manifest.coverage.admission_audit_sha256:
+        if (
+            sha256_canonical_json(payload.get("admission_audit"))
+            != manifest.coverage.admission_audit_sha256
+        ):
+            raise OpportunityCommandError("OPPORTUNITY_REPORT_SNAPSHOT_MISMATCH")
     _validated_candidate_set(payload, manifest)
     return payload
 
@@ -360,6 +379,8 @@ def _focused_markdown(focused: Mapping[str, object]) -> str:
         f"Report cutoff: `{focused.get('report_cutoff')}`",
         "",
     ]
+    if focused.get("snapshot_status") == SnapshotStatus.INCOMPLETE.value:
+        lines.extend(["Snapshot coverage: `INCOMPLETE`", ""])
     why = focused.get("why_selected")
     if isinstance(why, str):
         lines.extend(["## Why selected", "", why, ""])

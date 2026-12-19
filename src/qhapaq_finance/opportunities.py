@@ -23,7 +23,7 @@ from .diamond.engine import DiamondResult
 from .diamond.funnel import FunnelRun
 from .diamond.metrics import derive_financial_features
 from .diamond.providers.sec_evidence import SecEvidenceManifest
-from .diamond.snapshot import DiamondSnapshotManifest
+from .diamond.snapshot import DiamondSnapshotManifest, snapshot_coverage_payload
 
 OPPORTUNITY_REPORT_SCHEMA_VERSION = "diamond-opportunities-v0.1"
 NON_RECOMMENDATION = (
@@ -182,7 +182,10 @@ def _exclusions(funnel: FunnelRun) -> tuple[dict[str, int], list[dict[str, objec
     complete = funnel.evaluated_results or funnel.results
     reason_counts: Counter[str] = Counter()
     blocked: list[dict[str, object]] = []
-    missing_canonical = funnel.metadata.universe_count - funnel.metadata.canonical_records
+    blocked_securities = sum(len(item.security_ids) for item in funnel.issuer_rejections)
+    missing_canonical = (
+        funnel.metadata.universe_count - funnel.metadata.canonical_records - blocked_securities
+    )
     if missing_canonical > 0:
         reason_counts["MISSING_CANONICAL_RECORD"] += missing_canonical
     for result in complete:
@@ -456,8 +459,13 @@ def build_opportunity_report(
 
     if isinstance(top, bool) or not isinstance(top, int) or top < 1:
         raise OpportunityReportError("TOP_INVALID")
-    if snapshot.status is not SnapshotStatus.COMPLETE:
+    admission_audit = funnel.admission_audit()
+    audit_digest = snapshot.coverage.admission_audit_sha256 if snapshot.coverage else None
+    blocked_count = snapshot.coverage.blocked_securities if snapshot.coverage else 0
+    if snapshot.status is not SnapshotStatus.COMPLETE and not (audit_digest and blocked_count):
         raise OpportunityReportError("SNAPSHOT_NOT_COMPLETE")
+    if audit_digest and sha256_canonical_json(admission_audit) != audit_digest:
+        raise OpportunityReportError("SNAPSHOT_ADMISSION_AUDIT_MISMATCH")
     if snapshot.dataset_identity != funnel.metadata.dataset_identity:
         raise OpportunityReportError("SNAPSHOT_DATASET_MISMATCH")
     if snapshot.coverage is not None and (
@@ -501,7 +509,8 @@ def build_opportunity_report(
         cutoff=snapshot.cutoff,
         policy=DiamondTopNPolicy(limit=selection_count),
     )
-    candidate_set.require_production_reproducible()
+    if snapshot.status is SnapshotStatus.COMPLETE:
+        candidate_set.require_production_reproducible()
 
     opportunities: list[dict[str, object]] = []
     for rank, result in enumerate(rankable[:selection_count], start=1):
@@ -534,13 +543,20 @@ def build_opportunity_report(
             "status": snapshot.status.value,
             "file_count": len(snapshot.files),
             "ranked_order_sha256": snapshot.ranked_order_sha256,
-            **({"coverage": asdict(snapshot.coverage)} if snapshot.coverage is not None else {}),
+            **(
+                {"coverage": snapshot_coverage_payload(snapshot.coverage)}
+                if snapshot.coverage is not None
+                else {}
+            ),
         },
         "summary": {
             "universe_count": funnel.metadata.universe_count,
             "canonical_count": funnel.metadata.canonical_records,
             "eligible_count": funnel.metadata.ranked_records,
-            "excluded_count": (funnel.metadata.universe_count - funnel.metadata.ranked_records),
+            "excluded_count": (
+                funnel.metadata.universe_count - funnel.metadata.ranked_records - blocked_count
+            ),
+            **({"blocked_count": blocked_count} if audit_digest else {}),
             "requested_count": top,
             "selected_count": selected_count,
             "selection_shortfall": max(top - selected_count, 0),
@@ -552,6 +568,7 @@ def build_opportunity_report(
             "counts_are_nonexclusive": True,
             "reason_counts": reason_counts,
         },
+        **({"admission_audit": admission_audit} if audit_digest else {}),
         "candidate_set": candidate_set.to_dict(),
         "opportunities": opportunities,
         "blocked_companies": blocked,
@@ -599,7 +616,7 @@ def opportunity_report_markdown(report: OpportunityReport) -> str:
         "",
         f"- Cutoff: `{payload['cutoff']}`",
         f"- Universe: `{payload['universe_id']}`",
-        f"- Snapshot: `{payload['snapshot']['snapshot_id']}` (`COMPLETE`)",
+        f"- Snapshot: `{payload['snapshot']['snapshot_id']}` (`{payload['snapshot']['status']}`)",
         f"- Dataset: `{payload['dataset_identity']}`",
         f"- Universe / canonical / eligible / excluded: "
         f"{summary['universe_count']} / {summary['canonical_count']} / "
@@ -618,6 +635,24 @@ def opportunity_report_markdown(report: OpportunityReport) -> str:
     lines.extend(
         f"| `{reason}` | {count} |" for reason, count in exclusions["reason_counts"].items()
     )
+    if "admission_audit" in payload:
+        audit = payload["admission_audit"]
+        lines.extend(
+            ["", "## Admission audit", "", f"Blocked securities: {summary['blocked_count']}"]
+        )
+        for rejection in audit["issuer_rejections"]:
+            securities = ", ".join(rejection["security_ids"])
+            lines.append(
+                f"- {securities} ({rejection['issuer_id']}): {rejection['diagnostic']} "
+                f"({rejection['metric'] or 'unavailable'}, "
+                f"{rejection['period_end'] or 'unavailable'}). "
+                f"SEC payload SHA-256: {rejection['payload_sha256']}."
+            )
+        for issue in audit["market_quote_issues"]:
+            lines.append(
+                f"- {issue['security_id']}: {issue['diagnostic']} "
+                f"({issue['observed_on'] or 'unavailable'})."
+            )
     for candidate in payload["opportunities"]:
         lines.extend(
             [
@@ -692,7 +727,10 @@ def focus_opportunity(
             if isinstance(item, dict) and item.get("ticker") == normalized:
                 focused = copy.deepcopy(item)
                 focused["report_cutoff"] = payload.get("cutoff")
-                focused["snapshot_id"] = cast(dict[str, object], payload["snapshot"])["snapshot_id"]
+                snapshot = cast(dict[str, object], payload["snapshot"])
+                focused["snapshot_id"] = snapshot["snapshot_id"]
+                if snapshot.get("status") == SnapshotStatus.INCOMPLETE.value:
+                    focused["snapshot_status"] = SnapshotStatus.INCOMPLETE.value
                 focused["disclaimer"] = payload.get("disclaimer")
                 return cast(dict[str, Any], focused)
     raise OpportunityReportError("OPPORTUNITY_NOT_FOUND")

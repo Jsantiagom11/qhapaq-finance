@@ -104,10 +104,14 @@ def test_funnel_cli_does_not_invoke_analysis_orchestrator(monkeypatch, capsys) -
         raise AssertionError("funnel must not invoke AnalysisOrchestrator.analyze")
 
     monkeypatch.setattr("qhapaq_finance.analysis.AnalysisOrchestrator.analyze", forbidden)
-    monkeypatch.setattr(
-        "qhapaq_finance.diamond.cli._production_funnel_provider",
-        lambda cache_root, refresh, offline=False, prefer_fresh_revenue=False: Sp500AliasProvider(),
-    )
+
+    def factory(
+        cache_root, refresh, offline=False, prefer_fresh_revenue=False, isolate_issuers=False
+    ):
+        assert isolate_issuers
+        return Sp500AliasProvider()
+
+    monkeypatch.setattr("qhapaq_finance.diamond.cli._production_funnel_provider", factory)
 
     funnel_command(
         [

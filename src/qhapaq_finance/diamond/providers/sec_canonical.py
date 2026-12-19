@@ -37,6 +37,15 @@ class SecCanonicalError(RuntimeError):
     """Canonical SEC issuer data cannot be trusted."""
 
 
+class IssuerAccountingRejection(SecCanonicalError):
+    """An accounting gate rejected this issuer's source observations."""
+
+    def __init__(self, code: str, metric: str, period_end: date | None = None) -> None:
+        super().__init__(code)
+        self.metric = metric
+        self.period_end = period_end
+
+
 @dataclass(frozen=True, slots=True)
 class CanonicalIssuerSnapshot:
     schema_version: str
@@ -151,7 +160,7 @@ def _promote_ttm(
             result = promoter.promote_ttm(candidates, concept=concept)
         except FinancialPromotionError as exc:
             if exc.kind is FinancialPromotionFailureKind.AMBIGUOUS_CONTEXT:
-                raise SecCanonicalError("SEC_TTM_FACT_AMBIGUOUS") from exc
+                raise IssuerAccountingRejection("SEC_TTM_FACT_AMBIGUOUS", concept) from exc
             continue
         if fresh_revenue_from is None:
             return result
@@ -189,7 +198,7 @@ def _annual_fact(
         rank = max((fact.filing_date, fact.accession) for fact in candidates)
         winners = tuple(fact for fact in candidates if (fact.filing_date, fact.accession) == rank)
         if len({fact.value for fact in winners}) != 1:
-            raise SecCanonicalError("SEC_ANNUAL_FACT_AMBIGUOUS")
+            raise IssuerAccountingRejection("SEC_ANNUAL_FACT_AMBIGUOUS", concept, period_end)
         return winners[0]
     return None
 
@@ -235,7 +244,7 @@ def _instant_fact(
     rank = max((fact.filing_date, fact.accession) for fact in candidates)
     winners = tuple(fact for fact in candidates if (fact.filing_date, fact.accession) == rank)
     if len({fact.value for fact in winners}) != 1:
-        raise SecCanonicalError("SEC_INSTANT_FACT_AMBIGUOUS")
+        raise IssuerAccountingRejection("SEC_INSTANT_FACT_AMBIGUOUS", concept, period_end)
     return winners[0]
 
 
@@ -299,7 +308,9 @@ def _promoted_instants(
             selected[metric_id] = promoter.promote(facts, policy=policies[source_name])
         except FinancialPromotionError as exc:
             if exc.kind is FinancialPromotionFailureKind.AMBIGUOUS_CONTEXT:
-                raise SecCanonicalError("SEC_INSTANT_FACT_AMBIGUOUS") from exc
+                raise IssuerAccountingRejection(
+                    "SEC_INSTANT_FACT_AMBIGUOUS", metric_id, target_end
+                ) from exc
     return selected
 
 

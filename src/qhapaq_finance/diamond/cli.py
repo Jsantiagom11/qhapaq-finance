@@ -209,6 +209,7 @@ def _funnel_json(run: FunnelRun, *, prefer_fresh_revenue: bool = False) -> str:
         "schema_version": "diamond-funnel-run-v1",
         "metadata": metadata,
         "results": [diamond_result_dict(item) for item in run.results],
+        **(run.admission_audit() if run.issuer_rejections or run.market_quote_issues else {}),
     }
     return (
         json.dumps(
@@ -320,6 +321,7 @@ def funnel_command(arguments: list[str]) -> None:
             refresh=args.refresh,
             offline=args.offline,
             prefer_fresh_revenue=args.prefer_fresh_revenue,
+            isolate_issuers=True,
         )
         run = run_funnel(
             provider,

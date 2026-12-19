@@ -22,6 +22,7 @@ from .funnel import FunnelRun
 SNAPSHOT_SCHEMA_VERSION = "diamond-snapshot-v1"
 LEGACY_SNAPSHOT_CANONICALIZER_VERSION = "diamond-snapshot-canonicalizer-v1"
 SNAPSHOT_CANONICALIZER_VERSION = "diamond-snapshot-canonicalizer-v2"
+AUDITED_SNAPSHOT_CANONICALIZER_VERSION = "diamond-snapshot-canonicalizer-v3"
 MANIFEST_NAME = "manifest.json"
 
 
@@ -42,6 +43,8 @@ class DiamondSnapshotCoverage:
     canonical_records: int
     rankable_records: int
     unrankable_records: int
+    blocked_securities: int = 0
+    admission_audit_sha256: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -129,12 +132,20 @@ def _files_payload(files: tuple[SnapshotFile, ...]) -> list[dict[str, object]]:
     ]
 
 
-def _coverage_payload(coverage: DiamondSnapshotCoverage) -> dict[str, int]:
+def snapshot_coverage_payload(coverage: DiamondSnapshotCoverage) -> dict[str, object]:
     return {
         "universe_securities": coverage.universe_securities,
         "canonical_records": coverage.canonical_records,
         "rankable_records": coverage.rankable_records,
         "unrankable_records": coverage.unrankable_records,
+        **(
+            {
+                "blocked_securities": coverage.blocked_securities,
+                "admission_audit_sha256": coverage.admission_audit_sha256,
+            }
+            if coverage.admission_audit_sha256 is not None
+            else {}
+        ),
     }
 
 
@@ -158,7 +169,7 @@ def _identity_payload(
         "files": _files_payload(files),
         "ranked_count": ranked_count,
         "ranked_order_sha256": ranked_order_sha256,
-        **({"coverage": _coverage_payload(coverage)} if coverage is not None else {}),
+        **({"coverage": snapshot_coverage_payload(coverage)} if coverage is not None else {}),
     }
 
 
@@ -188,7 +199,7 @@ def _snapshot_id(
     return f"diamond-snapshot:{digest}"
 
 
-def _run_state(
+def snapshot_run_state(
     run: FunnelRun,
     *,
     cutoff: date,
@@ -224,11 +235,27 @@ def _run_state(
         or metadata.unranked_records != len(results) - len(ranked_ids)
     ):
         raise DiamondSnapshotError("SNAPSHOT_RUN_COVERAGE_INVALID")
+    blocked_ids = [identity for issuer in run.issuer_rejections for identity in issuer.security_ids]
+    audit_digest = None
+    if run.issuer_rejections or run.market_quote_issues:
+        evaluated_ids = {
+            result.source_security.security_id for result in results if result.source_security
+        }
+        if (
+            len(set(blocked_ids)) != len(blocked_ids)
+            or evaluated_ids.intersection(blocked_ids)
+            or len(evaluated_ids) != metadata.canonical_records
+            or metadata.canonical_records + len(blocked_ids) != metadata.universe_count
+        ):
+            raise DiamondSnapshotError("SNAPSHOT_ADMISSION_COVERAGE_INVALID")
+        audit_digest = sha256_canonical_json(run.admission_audit())
     coverage = DiamondSnapshotCoverage(
         universe_securities=metadata.universe_count,
         canonical_records=metadata.canonical_records,
         rankable_records=metadata.ranked_records,
         unrankable_records=metadata.unranked_records,
+        blocked_securities=len(blocked_ids),
+        admission_audit_sha256=audit_digest,
     )
     return (
         _require_sha256(metadata.dataset_identity, "SNAPSHOT_DATASET_IDENTITY_INVALID"),
@@ -308,7 +335,7 @@ def stage_snapshot(
 
     if not isinstance(cutoff, date):
         raise DiamondSnapshotError("SNAPSHOT_CUTOFF_INVALID")
-    normalized_dataset, normalized_ranked_ids, coverage = _run_state(
+    normalized_dataset, normalized_ranked_ids, coverage = snapshot_run_state(
         source_run,
         cutoff=cutoff,
         offline_error="SNAPSHOT_SOURCE_NOT_OFFLINE",
@@ -360,8 +387,13 @@ def stage_snapshot(
     if _inventory(cache_root) != {item.relative_path for item in files}:
         raise DiamondSnapshotError("SNAPSHOT_STAGING_DIRTY")
     ranked_order_sha256 = sha256_canonical_json(list(normalized_ranked_ids))
+    version = (
+        AUDITED_SNAPSHOT_CANONICALIZER_VERSION
+        if coverage.admission_audit_sha256 is not None
+        else SNAPSHOT_CANONICALIZER_VERSION
+    )
     snapshot_id = _snapshot_id(
-        canonicalizer_version=SNAPSHOT_CANONICALIZER_VERSION,
+        canonicalizer_version=version,
         dataset_identity=normalized_dataset,
         universe_id=normalized_universe,
         cutoff=cutoff,
@@ -377,7 +409,7 @@ def stage_snapshot(
         dataset_identity=normalized_dataset,
         universe_id=normalized_universe,
         cutoff=cutoff,
-        canonicalizer_version=SNAPSHOT_CANONICALIZER_VERSION,
+        canonicalizer_version=version,
         coverage=coverage,
         files=files,
         ranked_security_ids=normalized_ranked_ids,
@@ -402,16 +434,19 @@ def _manifest_document(manifest: DiamondSnapshotManifest) -> dict[str, object]:
     }
 
 
-def _decode_coverage(payload: object) -> DiamondSnapshotCoverage:
+def _decode_coverage(payload: object, *, audited: bool = False) -> DiamondSnapshotCoverage:
     if not isinstance(payload, dict):
         raise DiamondSnapshotError("SNAPSHOT_TAMPERED")
-    names = (
+    names: tuple[str, ...] = (
         "universe_securities",
         "canonical_records",
         "rankable_records",
         "unrankable_records",
     )
-    if set(payload) != set(names) or any(isinstance(payload[name], bool) for name in names):
+    if audited:
+        names += ("blocked_securities",)
+    extra = {"admission_audit_sha256"} if audited else set()
+    if set(payload) != set(names) | extra or any(type(payload[name]) is not int for name in names):
         raise DiamondSnapshotError("SNAPSHOT_TAMPERED")
     try:
         coverage = DiamondSnapshotCoverage(
@@ -419,12 +454,22 @@ def _decode_coverage(payload: object) -> DiamondSnapshotCoverage:
             canonical_records=int(payload["canonical_records"]),
             rankable_records=int(payload["rankable_records"]),
             unrankable_records=int(payload["unrankable_records"]),
+            blocked_securities=int(payload["blocked_securities"]) if audited else 0,
+            admission_audit_sha256=(
+                _require_sha256(str(payload["admission_audit_sha256"]), "SNAPSHOT_TAMPERED")
+                if audited
+                else None
+            ),
         )
     except (KeyError, TypeError, ValueError) as exc:
         raise DiamondSnapshotError("SNAPSHOT_TAMPERED") from exc
-    counts = tuple(_coverage_payload(coverage).values())
-    if any(value < 0 for value in counts) or (
+    if any(payload[name] < 0 for name in names) or (
         coverage.universe_securities < coverage.canonical_records
+        or (
+            audited
+            and coverage.universe_securities
+            != coverage.canonical_records + coverage.blocked_securities
+        )
         or coverage.canonical_records != coverage.rankable_records + coverage.unrankable_records
     ):
         raise DiamondSnapshotError("SNAPSHOT_TAMPERED")
@@ -436,11 +481,11 @@ def finalize_snapshot(
     *,
     replay: FunnelRun,
 ) -> DiamondSnapshotManifest:
-    """Atomically transition a staged snapshot to COMPLETE after exact replay."""
+    """Seal a staged snapshot after exact replay, preserving its coverage status."""
 
     if (staged.root / MANIFEST_NAME).exists():
         raise DiamondSnapshotError("SNAPSHOT_ALREADY_COMPLETE")
-    replay_dataset_identity, replay_ranked_ids, replay_coverage = _run_state(
+    replay_dataset_identity, replay_ranked_ids, replay_coverage = snapshot_run_state(
         replay,
         cutoff=staged.cutoff,
         offline_error="SNAPSHOT_REPLAY_NOT_OFFLINE",
@@ -459,7 +504,11 @@ def finalize_snapshot(
         dataset_identity=staged.dataset_identity,
         universe_id=staged.universe_id,
         cutoff=staged.cutoff,
-        status=SnapshotStatus.COMPLETE,
+        status=(
+            SnapshotStatus.INCOMPLETE
+            if staged.coverage.blocked_securities
+            else SnapshotStatus.COMPLETE
+        ),
         canonicalizer_version=staged.canonicalizer_version,
         coverage=staged.coverage,
         files=staged.files,
@@ -482,6 +531,8 @@ def _decode_manifest(root: Path, payload: object) -> DiamondSnapshotManifest:
         canonicalizer_version = str(payload["canonicalizer_version"])
         if canonicalizer_version == SNAPSHOT_CANONICALIZER_VERSION:
             coverage: DiamondSnapshotCoverage | None = _decode_coverage(payload.get("coverage"))
+        elif canonicalizer_version == AUDITED_SNAPSHOT_CANONICALIZER_VERSION:
+            coverage = _decode_coverage(payload.get("coverage"), audited=True)
         elif canonicalizer_version == LEGACY_SNAPSHOT_CANONICALIZER_VERSION:
             if "coverage" in payload:
                 raise DiamondSnapshotError("SNAPSHOT_TAMPERED")
@@ -525,7 +576,12 @@ def _decode_manifest(root: Path, payload: object) -> DiamondSnapshotManifest:
         raise DiamondSnapshotError("SNAPSHOT_TAMPERED") from exc
     if payload.get("schema_version") != SNAPSHOT_SCHEMA_VERSION:
         raise DiamondSnapshotError("SNAPSHOT_TAMPERED")
-    if manifest.status is not SnapshotStatus.COMPLETE:
+    expected_status = (
+        SnapshotStatus.INCOMPLETE
+        if coverage and coverage.blocked_securities
+        else SnapshotStatus.COMPLETE
+    )
+    if manifest.status is not expected_status:
         raise DiamondSnapshotError("SNAPSHOT_INCOMPLETE")
     if manifest.ranked_count < 0 or not manifest.files:
         raise DiamondSnapshotError("SNAPSHOT_TAMPERED")
@@ -563,8 +619,9 @@ def load_complete_snapshot(
     universe_id: str | None = None,
     cutoff: date | None = None,
     dataset_identity: str | None = None,
+    allow_sealed_partial: bool = False,
 ) -> DiamondSnapshotManifest:
-    """Load a COMPLETE snapshot and verify its context and exact byte inventory."""
+    """Verify exact inventory; require complete coverage unless explicitly requested."""
 
     root = Path(snapshot_root).resolve()
     manifest_path = root / MANIFEST_NAME
@@ -575,6 +632,8 @@ def load_complete_snapshot(
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise DiamondSnapshotError("SNAPSHOT_TAMPERED") from exc
     manifest = _decode_manifest(root, payload)
+    if not allow_sealed_partial and manifest.status is not SnapshotStatus.COMPLETE:
+        raise DiamondSnapshotError("SNAPSHOT_INCOMPLETE")
     if (
         (universe_id is not None and universe_id != manifest.universe_id)
         or (cutoff is not None and cutoff != manifest.cutoff)
