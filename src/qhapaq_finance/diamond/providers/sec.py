@@ -108,11 +108,14 @@ class SecFirstProvider:
         refresh: bool = False,
         offline: bool = False,
         prefer_fresh_revenue: bool = False,
+        verify_canonical: bool = False,
         sec_client: SecHttpClient | None = None,
         sec_cache: DiamondCache | None = None,
     ) -> None:
         if prefer_fresh_revenue and (not offline or refresh):
             raise SecFirstProviderError("FRESH_REVENUE_REQUIRES_OFFLINE")
+        if verify_canonical and (not offline or refresh or prefer_fresh_revenue):
+            raise SecFirstProviderError("CANONICAL_VERIFICATION_REQUIRES_STRICT_OFFLINE")
         using_legacy_inputs = sec_client is not None or sec_cache is not None
         using_canonical_inputs = evidence_store is not None or canonical_cache is not None
         if using_legacy_inputs and using_canonical_inputs:
@@ -140,6 +143,7 @@ class SecFirstProvider:
         self._refresh = refresh
         self._offline = offline
         self._prefer_fresh_revenue = prefer_fresh_revenue
+        self._verify_canonical = verify_canonical
 
     @property
     def provider_requests(self) -> int:
@@ -276,6 +280,25 @@ class SecFirstProvider:
             evidence_revision_sha256=revision,
         )
         if snapshot is not None:
+            if self._verify_canonical:
+                # The cache is only an optimization, never evidence of derivation.
+                # Re-read the verified primary blob and independently reproduce
+                # the complete snapshot (including all observation metadata).
+                facts = self.evidence_store.load_facts(resolved.manifest)
+                try:
+                    derived = canonicalize_issuer(
+                        issuer_id=issuer_id,
+                        cik=resolved.manifest.cik,
+                        as_of=as_of,
+                        history_years=history_years,
+                        evidence_revision_sha256=revision,
+                        facts=facts,
+                    )
+                except SecCanonicalError as exc:
+                    raise SecFirstProviderError("SEC_CANONICAL_DERIVATION_FAILED") from exc
+                if derived is None or derived != snapshot:
+                    raise SecFirstProviderError("SEC_CANONICAL_DERIVATION_MISMATCH")
+                return derived
             first_fresh_end = as_of - timedelta(days=MAX_FUNDAMENTAL_AGE_DAYS)
             if not prefer_fresh_revenue or snapshot.fundamental_period_end >= first_fresh_end:
                 return snapshot

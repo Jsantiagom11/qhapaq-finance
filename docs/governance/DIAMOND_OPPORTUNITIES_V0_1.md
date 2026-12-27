@@ -217,3 +217,33 @@ The minimum path to `VALUE_DELIVERED` under current-date production semantics is
 produce a current exact-cutoff source cache with zero misses and preserve per-observation
 filing locators through canonicalization, then rerun the unchanged seal/replay/report
 workflow.
+
+## Evidence-integrity remediation (QF-02 / QF-01)
+
+The earlier measurements describe the historical implementation, not the strict
+verification path introduced by this change. Normal screening still uses the warm
+canonical cache. Opportunity sealing and every opportunity replay instead operate
+offline with canonical verification enabled: load and validate the SEC blob and
+revision, derive each complete issuer snapshot from primary facts, compare it with
+the cached snapshot, and reject a discrepancy before ranking or sealing. No fallback
+to an unverified cached value is allowed.
+
+New opportunity seals use canonicalizer v3 and bind the verification policy,
+SHA-256 of the installed Python package source inventory, SHA-256 of the declared
+`uv.lock`, and Python version into the snapshot identity. The digest records actual
+package source bytes rather than claiming an unverifiable Git commit for a dirty
+or installed checkout. Wheels include the dependency lock. A v3 replay requires the
+same implementation/lock/runtime fingerprint; legacy v1/v2 seals retain structural
+read compatibility but do not acquire a v3 identity retroactively. Their values can
+only be rendered if a strict re-derivation and exact report reconstruction succeed
+under the active implementation; otherwise preserve the original and seal again
+from verified primary evidence in a separate output directory.
+
+Focused inspection now reconstructs the complete report from the verified offline
+replay using the declared requested Top-N, compares canonical documents, and renders
+the reconstructed result. The declared Top-N is a selection input, not an authenticated
+record of the original operator request. This closes the self-consistent-report gap
+but does not authenticate a party who can replace both primary evidence and all
+manifests or the running code. The lock digest identifies declared dependencies; CI
+must still verify the environment actually uses that lock. Historical universe
+membership and filing-native coverage retain their existing limitations.

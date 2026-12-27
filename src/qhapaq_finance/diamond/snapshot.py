@@ -6,9 +6,10 @@ import hashlib
 import json
 import os
 import tempfile
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import date
 from pathlib import Path
+from platform import python_version
 
 from qhapaq_finance.candidate_set import (
     DiamondSnapshotRef,
@@ -22,6 +23,8 @@ from .funnel import FunnelRun
 SNAPSHOT_SCHEMA_VERSION = "diamond-snapshot-v1"
 LEGACY_SNAPSHOT_CANONICALIZER_VERSION = "diamond-snapshot-canonicalizer-v1"
 SNAPSHOT_CANONICALIZER_VERSION = "diamond-snapshot-canonicalizer-v2"
+VERIFIED_SNAPSHOT_CANONICALIZER_VERSION = "diamond-snapshot-canonicalizer-v3"
+VERIFICATION_POLICY = "sec-canonical-rederive-v1"
 MANIFEST_NAME = "manifest.json"
 
 
@@ -45,6 +48,14 @@ class DiamondSnapshotCoverage:
 
 
 @dataclass(frozen=True, slots=True)
+class SnapshotVerification:
+    policy: str
+    implementation_sha256: str
+    lockfile_sha256: str
+    python_version: str
+
+
+@dataclass(frozen=True, slots=True)
 class StagedDiamondSnapshot:
     root: Path
     cache_root: Path
@@ -57,6 +68,7 @@ class StagedDiamondSnapshot:
     files: tuple[SnapshotFile, ...]
     ranked_security_ids: tuple[str, ...]
     ranked_order_sha256: str
+    verification: SnapshotVerification | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -72,6 +84,7 @@ class DiamondSnapshotManifest:
     files: tuple[SnapshotFile, ...]
     ranked_count: int
     ranked_order_sha256: str
+    verification: SnapshotVerification | None = None
 
     @property
     def cache_root(self) -> Path:
@@ -118,6 +131,39 @@ def _file_sha256(path: Path) -> tuple[str, int]:
     return digest.hexdigest(), size
 
 
+def current_snapshot_verification() -> SnapshotVerification:
+    """Fingerprint executable package sources and the declared dependency lock.
+
+    Use the editable-checkout lock or the copy bundled in a built wheel.
+    This identifies implementation bytes, not trust in a mutable checkout.
+    """
+    package = Path(__file__).resolve().parents[1]
+    checkout_lock = package.parent.parent / "uv.lock"
+    bundled_lock = package / "_integrity" / "uv.lock"
+    lockfile = bundled_lock if bundled_lock.is_file() else checkout_lock
+    sources = sorted(package.rglob("*.py"))
+    if not sources or not lockfile.is_file():
+        raise DiamondSnapshotError("SNAPSHOT_IMPLEMENTATION_UNAVAILABLE")
+    files = [
+        {"path": path.relative_to(package).as_posix(), "sha256": _file_sha256(path)[0]}
+        for path in sources
+    ]
+    return SnapshotVerification(
+        policy=VERIFICATION_POLICY,
+        implementation_sha256=sha256_canonical_json(files),
+        lockfile_sha256=_file_sha256(lockfile)[0],
+        python_version=python_version(),
+    )
+
+
+def require_snapshot_verification(manifest: DiamondSnapshotManifest) -> None:
+    if (
+        manifest.verification is not None
+        and manifest.verification != current_snapshot_verification()
+    ):
+        raise DiamondSnapshotError("SNAPSHOT_IMPLEMENTATION_MISMATCH")
+
+
 def _files_payload(files: tuple[SnapshotFile, ...]) -> list[dict[str, object]]:
     return [
         {
@@ -148,6 +194,7 @@ def _identity_payload(
     files: tuple[SnapshotFile, ...],
     ranked_count: int,
     ranked_order_sha256: str,
+    verification: SnapshotVerification | None = None,
 ) -> dict[str, object]:
     return {
         "schema_version": SNAPSHOT_SCHEMA_VERSION,
@@ -159,6 +206,7 @@ def _identity_payload(
         "ranked_count": ranked_count,
         "ranked_order_sha256": ranked_order_sha256,
         **({"coverage": _coverage_payload(coverage)} if coverage is not None else {}),
+        **({"verification": asdict(verification)} if verification is not None else {}),
     }
 
 
@@ -172,6 +220,7 @@ def _snapshot_id(
     files: tuple[SnapshotFile, ...],
     ranked_count: int,
     ranked_order_sha256: str,
+    verification: SnapshotVerification | None = None,
 ) -> str:
     digest = sha256_canonical_json(
         _identity_payload(
@@ -183,6 +232,7 @@ def _snapshot_id(
             files=files,
             ranked_count=ranked_count,
             ranked_order_sha256=ranked_order_sha256,
+            verification=verification,
         )
     )
     return f"diamond-snapshot:{digest}"
@@ -303,6 +353,7 @@ def stage_snapshot(
     universe_id: str,
     cutoff: date,
     source_run: FunnelRun,
+    verification: SnapshotVerification | None = None,
 ) -> StagedDiamondSnapshot:
     """Copy the exact selected cache inventory without declaring completeness."""
 
@@ -360,8 +411,13 @@ def stage_snapshot(
     if _inventory(cache_root) != {item.relative_path for item in files}:
         raise DiamondSnapshotError("SNAPSHOT_STAGING_DIRTY")
     ranked_order_sha256 = sha256_canonical_json(list(normalized_ranked_ids))
+    canonicalizer_version = (
+        VERIFIED_SNAPSHOT_CANONICALIZER_VERSION
+        if verification is not None
+        else SNAPSHOT_CANONICALIZER_VERSION
+    )
     snapshot_id = _snapshot_id(
-        canonicalizer_version=SNAPSHOT_CANONICALIZER_VERSION,
+        canonicalizer_version=canonicalizer_version,
         dataset_identity=normalized_dataset,
         universe_id=normalized_universe,
         cutoff=cutoff,
@@ -369,6 +425,7 @@ def stage_snapshot(
         files=files,
         ranked_count=len(normalized_ranked_ids),
         ranked_order_sha256=ranked_order_sha256,
+        verification=verification,
     )
     return StagedDiamondSnapshot(
         root=root,
@@ -377,11 +434,12 @@ def stage_snapshot(
         dataset_identity=normalized_dataset,
         universe_id=normalized_universe,
         cutoff=cutoff,
-        canonicalizer_version=SNAPSHOT_CANONICALIZER_VERSION,
+        canonicalizer_version=canonicalizer_version,
         coverage=coverage,
         files=files,
         ranked_security_ids=normalized_ranked_ids,
         ranked_order_sha256=ranked_order_sha256,
+        verification=verification,
     )
 
 
@@ -396,6 +454,7 @@ def _manifest_document(manifest: DiamondSnapshotManifest) -> dict[str, object]:
             files=manifest.files,
             ranked_count=manifest.ranked_count,
             ranked_order_sha256=manifest.ranked_order_sha256,
+            verification=manifest.verification,
         ),
         "snapshot_id": manifest.snapshot_id,
         "status": manifest.status.value,
@@ -465,6 +524,7 @@ def finalize_snapshot(
         files=staged.files,
         ranked_count=len(staged.ranked_security_ids),
         ranked_order_sha256=staged.ranked_order_sha256,
+        verification=staged.verification,
     )
     manifest_path = staged.root / MANIFEST_NAME
     atomic_write(
@@ -480,10 +540,35 @@ def _decode_manifest(root: Path, payload: object) -> DiamondSnapshotManifest:
         raise DiamondSnapshotError("SNAPSHOT_TAMPERED")
     try:
         canonicalizer_version = str(payload["canonicalizer_version"])
-        if canonicalizer_version == SNAPSHOT_CANONICALIZER_VERSION:
+        verification: SnapshotVerification | None = None
+        if canonicalizer_version == VERIFIED_SNAPSHOT_CANONICALIZER_VERSION:
             coverage: DiamondSnapshotCoverage | None = _decode_coverage(payload.get("coverage"))
+            raw_verification = payload.get("verification")
+            if (
+                not isinstance(raw_verification, dict)
+                or raw_verification.get("policy") != VERIFICATION_POLICY
+            ):
+                raise DiamondSnapshotError("SNAPSHOT_TAMPERED")
+            verification = SnapshotVerification(
+                policy=VERIFICATION_POLICY,
+                implementation_sha256=_require_sha256(
+                    str(raw_verification["implementation_sha256"]), "SNAPSHOT_TAMPERED"
+                ),
+                lockfile_sha256=_require_sha256(
+                    str(raw_verification["lockfile_sha256"]), "SNAPSHOT_TAMPERED"
+                ),
+                python_version=_require_text(
+                    str(raw_verification["python_version"]), "SNAPSHOT_TAMPERED"
+                ),
+            )
+            if raw_verification != asdict(verification):
+                raise DiamondSnapshotError("SNAPSHOT_TAMPERED")
+        elif canonicalizer_version == SNAPSHOT_CANONICALIZER_VERSION:
+            if "verification" in payload:
+                raise DiamondSnapshotError("SNAPSHOT_TAMPERED")
+            coverage = _decode_coverage(payload.get("coverage"))
         elif canonicalizer_version == LEGACY_SNAPSHOT_CANONICALIZER_VERSION:
-            if "coverage" in payload:
+            if "coverage" in payload or "verification" in payload:
                 raise DiamondSnapshotError("SNAPSHOT_TAMPERED")
             coverage = None
         else:
@@ -520,6 +605,7 @@ def _decode_manifest(root: Path, payload: object) -> DiamondSnapshotManifest:
                 str(payload["ranked_order_sha256"]),
                 "SNAPSHOT_TAMPERED",
             ),
+            verification=verification,
         )
     except (KeyError, TypeError, ValueError) as exc:
         raise DiamondSnapshotError("SNAPSHOT_TAMPERED") from exc
@@ -551,6 +637,7 @@ def _decode_manifest(root: Path, payload: object) -> DiamondSnapshotManifest:
         files=manifest.files,
         ranked_count=manifest.ranked_count,
         ranked_order_sha256=manifest.ranked_order_sha256,
+        verification=manifest.verification,
     )
     if manifest.snapshot_id != expected_id:
         raise DiamondSnapshotError("SNAPSHOT_TAMPERED")
