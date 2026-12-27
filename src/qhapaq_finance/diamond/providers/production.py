@@ -22,6 +22,7 @@ def build_funnel_provider(
     refresh: bool,
     offline: bool = False,
     prefer_fresh_revenue: bool = False,
+    verify_canonical: bool = False,
 ) -> SecFirstProvider:
     """Compose the SEC-first provider and its local evidence stores."""
     if offline and refresh:
@@ -69,4 +70,5 @@ def build_funnel_provider(
         refresh=refresh,
         offline=offline,
         prefer_fresh_revenue=prefer_fresh_revenue,
+        verify_canonical=verify_canonical,
     )

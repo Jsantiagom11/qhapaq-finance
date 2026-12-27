@@ -22,11 +22,12 @@ from .candidate_set import (
 )
 from .diamond.atomic_file import atomic_write
 from .diamond.cache import DiamondCacheError
-from .diamond.canonical_json import sha256_canonical_json
+from .diamond.canonical_json import CanonicalJsonError, canonical_json_bytes, sha256_canonical_json
 from .diamond.cli import _iso_date, _production_funnel_provider
 from .diamond.contracts import FundamentalRecord, SecurityRef
 from .diamond.funnel import FunnelRun, run_funnel
 from .diamond.providers.sec import SecFirstProviderError
+from .diamond.providers.sec_canonical import SecCanonicalError
 from .diamond.providers.sec_evidence import SecEvidenceError, SecEvidenceManifest
 from .diamond.providers.sp500 import Sp500ProviderError
 from .diamond.providers.yahoo import YahooProviderError
@@ -34,8 +35,10 @@ from .diamond.snapshot import (
     MANIFEST_NAME,
     DiamondSnapshotError,
     DiamondSnapshotManifest,
+    current_snapshot_verification,
     finalize_snapshot,
     load_complete_snapshot,
+    require_snapshot_verification,
     stage_snapshot,
 )
 from .opportunities import (
@@ -99,6 +102,7 @@ def _run_offline(
             cache_root,
             refresh=False,
             offline=True,
+            verify_canonical=True,
         ),
     )
     run = run_funnel(
@@ -138,6 +142,7 @@ def _load_or_seal(
             universe_id=universe_id,
             cutoff=cutoff,
         )
+        require_snapshot_verification(manifest)
         replay_provider, replay = _run_offline(
             manifest.cache_root,
             universe_id=universe_id,
@@ -146,6 +151,7 @@ def _load_or_seal(
         _verify_replay(replay, manifest)
         return manifest, replay_provider, replay
 
+    verification = current_snapshot_verification()
     source_provider, source_run = _run_offline(
         source_cache_root,
         universe_id=universe_id,
@@ -158,6 +164,7 @@ def _load_or_seal(
         universe_id=universe_id,
         cutoff=cutoff,
         source_run=source_run,
+        verification=verification,
     )
     replay_provider, replay = _run_offline(
         staged.cache_root,
@@ -166,6 +173,8 @@ def _load_or_seal(
     )
     if replay.metadata.dataset_identity != source_run.metadata.dataset_identity:
         raise OpportunityCommandError("SNAPSHOT_REPLAY_MISMATCH")
+    if current_snapshot_verification() != verification:
+        raise OpportunityCommandError("SNAPSHOT_IMPLEMENTATION_MISMATCH")
     manifest = finalize_snapshot(
         staged,
         replay=replay,
@@ -176,6 +185,9 @@ def _load_or_seal(
 _COMMAND_ERRORS = (
     DiamondCacheError,
     DiamondSnapshotError,
+    CanonicalJsonError,
+    CandidateSetError,
+    SecCanonicalError,
     OpportunityCommandError,
     OpportunityReportError,
     SecClientError,
@@ -347,7 +359,25 @@ def _load_report(path: Path) -> dict[str, object]:
     ):
         raise OpportunityCommandError("OPPORTUNITY_REPORT_SNAPSHOT_MISMATCH")
     _validated_candidate_set(payload, manifest)
-    return payload
+    summary = payload.get("summary")
+    requested = summary.get("requested_count") if isinstance(summary, dict) else None
+    if isinstance(requested, bool) or not isinstance(requested, int) or requested < 1:
+        raise OpportunityCommandError("OPPORTUNITY_REPORT_INVALID")
+
+    # The report checksum and CandidateSet hash are self-reported.  Only a
+    # fresh strict replay of the independently inventoried snapshot is
+    # authoritative. Compare the whole canonical projection, not only ranks.
+    require_snapshot_verification(manifest)
+    provider, replay = _run_offline(
+        manifest.cache_root, universe_id=manifest.universe_id, cutoff=manifest.cutoff
+    )
+    _verify_replay(replay, manifest)
+    expected = build_opportunity_report(
+        replay, snapshot=manifest, top=requested, sec_manifests=provider.resolved_manifests
+    ).to_dict()
+    if canonical_json_bytes(payload) != canonical_json_bytes(expected):
+        raise OpportunityCommandError("OPPORTUNITY_REPORT_REPLAY_MISMATCH")
+    return expected
 
 
 def _focused_markdown(focused: Mapping[str, object]) -> str:
@@ -489,7 +519,7 @@ def run_opportunity(arguments: list[str]) -> None:
     args = parser.parse_args(arguments)
     try:
         focused = focus_opportunity(_load_report(args.report), args.ticker)
-    except (OpportunityCommandError, OpportunityReportError) as exc:
+    except _COMMAND_ERRORS as exc:
         parser.error(str(exc))
     if args.json:
         print(

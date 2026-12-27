@@ -99,9 +99,12 @@ class _OfflineProvider:
 def _install_factory(monkeypatch: pytest.MonkeyPatch, source_root: Path):
     roots: list[Path] = []
 
-    def factory(cache_root: Path, *, refresh: bool, offline: bool = False):
+    def factory(
+        cache_root: Path, *, refresh: bool, offline: bool = False, verify_canonical: bool = False
+    ):
         assert refresh is False
         assert offline is True
+        assert verify_canonical is True
         root = cache_root.resolve()
         roots.append(root)
         return _OfflineProvider(root)
@@ -212,14 +215,14 @@ def test_output_must_not_overlap_source_cache(
     assert not (output / "snapshot" / "manifest.json").exists()
 
 
-def test_focused_command_reads_artifact_only_and_main_dispatches(
+def test_focused_command_replays_sealed_artifact_and_main_dispatches(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     source = tmp_path / "source"
     output = tmp_path / "output"
-    _install_factory(monkeypatch, source)
+    roots = _install_factory(monkeypatch, source)
     cli.main(
         [
             "opportunities",
@@ -235,7 +238,9 @@ def test_focused_command_reads_artifact_only_and_main_dispatches(
     report = json.loads((output / "opportunities.json").read_text(encoding="utf-8"))
     ticker = report["opportunities"][0]["ticker"]
 
+    roots.clear()
     cli.main(["opportunity", ticker, "--report", str(output / "opportunities.json")])
+    assert roots == [(output / "snapshot" / "cache").resolve()]
     focused = capsys.readouterr().out
 
     assert f"# {ticker}" in focused
@@ -360,3 +365,124 @@ def test_focused_command_rejects_tampered_snapshot_without_traceback(
 
     with pytest.raises(SystemExit):
         run_opportunity(["T18", "--report", str(output / "opportunities.json")])
+
+
+@pytest.mark.parametrize("tamper", ("metrics", "rank", "evidence"))
+def test_focused_command_rejects_coherently_rehashed_report(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tamper: str,
+) -> None:
+    source = tmp_path / "source"
+    output = tmp_path / "output"
+    _install_factory(monkeypatch, source)
+    run_opportunities(
+        ["--as-of", AS_OF.isoformat(), "--cache-root", str(source), "--output", str(output)]
+    )
+    capsys.readouterr()
+    report = output / "opportunities.json"
+    payload = json.loads(report.read_text())
+    opportunities = payload["opportunities"]
+    candidate_set = payload["candidate_set"]
+    snapshot = output / "snapshot" / "manifest.json"
+    original_snapshot = snapshot.read_bytes()
+    if tamper == "metrics":
+        opportunities[0]["metrics"]["revenue_ttm"] = 999.0
+    elif tamper == "evidence":
+        opportunities[0]["evidence"][0]["value"] = 999.0
+    else:
+        opportunities[0], opportunities[1] = opportunities[1], opportunities[0]
+        candidates = candidate_set["candidates"]
+        candidates[0], candidates[1] = candidates[1], candidates[0]
+        for index in range(2):
+            opportunities[index]["rank"] = index + 1
+            candidates[index]["diamond_rank"] = index + 1
+            candidates[index]["selection_order"] = index + 1
+        identity = {
+            "schema_version": "candidate-set-v1",
+            "canonicalizer_version": "candidate-set-canonicalizer-v1",
+            **{key: value for key, value in candidate_set.items() if key != "candidate_set_id"},
+        }
+        candidate_set["candidate_set_id"] = hashlib.sha256(
+            json.dumps(
+                identity,
+                sort_keys=True,
+                separators=(",", ":"),
+                ensure_ascii=False,
+                allow_nan=False,
+            ).encode()
+        ).hexdigest()
+
+    encoded = (
+        json.dumps(
+            payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False
+        )
+        + "\n"
+    ).encode()
+    report.write_bytes(encoded)
+    (output / "opportunities.json.sha256").write_text(
+        f"{hashlib.sha256(encoded).hexdigest()}  opportunities.json\n"
+    )
+
+    with pytest.raises(SystemExit):
+        run_opportunity([opportunities[0]["ticker"], "--report", str(report), "--json"])
+    captured = capsys.readouterr()
+    assert "OPPORTUNITY_REPORT_REPLAY_MISMATCH" in captured.err
+    assert captured.out == ""
+    assert snapshot.read_bytes() == original_snapshot
+
+
+def test_new_snapshot_binds_implementation_and_lockfile(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = tmp_path / "source"
+    output = tmp_path / "output"
+    _install_factory(monkeypatch, source)
+    run_opportunities(
+        ["--as-of", AS_OF.isoformat(), "--cache-root", str(source), "--output", str(output)]
+    )
+    manifest = json.loads((output / "snapshot" / "manifest.json").read_text())
+    provenance = manifest["verification"]
+    assert provenance["policy"] == "sec-canonical-rederive-v1"
+    assert (
+        provenance["lockfile_sha256"]
+        == hashlib.sha256(
+            (Path(__file__).resolve().parents[1] / "uv.lock").read_bytes()
+        ).hexdigest()
+    )
+    assert len(provenance["implementation_sha256"]) == 64
+
+
+def test_existing_snapshot_rejects_rehashed_implementation_mismatch(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    source = tmp_path / "source"
+    output = tmp_path / "output"
+    roots = _install_factory(monkeypatch, source)
+    arguments = ["--as-of", AS_OF.isoformat(), "--cache-root", str(source), "--output", str(output)]
+    run_opportunities(arguments)
+    roots.clear()
+    capsys.readouterr()
+    path = output / "snapshot" / "manifest.json"
+    manifest = json.loads(path.read_text())
+    manifest["verification"]["implementation_sha256"] = "f" * 64
+    identity = {
+        key: value for key, value in manifest.items() if key not in ("snapshot_id", "status")
+    }
+    encoded = json.dumps(
+        identity, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False
+    ).encode()
+    manifest["snapshot_id"] = f"diamond-snapshot:{hashlib.sha256(encoded).hexdigest()}"
+    path.chmod(0o644)
+    path.write_text(json.dumps(manifest))
+    previous_report = (output / "opportunities.json").read_bytes()
+
+    with pytest.raises(SystemExit):
+        run_opportunities(arguments)
+
+    assert "SNAPSHOT_IMPLEMENTATION_MISMATCH" in capsys.readouterr().err
+    assert roots == []
+    assert (output / "opportunities.json").read_bytes() == previous_report

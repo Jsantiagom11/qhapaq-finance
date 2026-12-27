@@ -32,6 +32,9 @@ qhapaq = "qhapaq_finance.cli:main"
 [tool.hatch.build.targets.wheel]
 packages = ["src/qhapaq_finance"]
 
+[tool.hatch.build.targets.wheel.force-include]
+"uv.lock" = "qhapaq_finance/_integrity/uv.lock"
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"

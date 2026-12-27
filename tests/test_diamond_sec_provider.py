@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 from collections.abc import Mapping
 from datetime import UTC, date, datetime
@@ -36,6 +37,7 @@ from qhapaq_finance.diamond.providers.sec_evidence import (
 )
 from qhapaq_finance.diamond.providers.sp500 import Sp500Company
 from qhapaq_finance.financial_canonicalization import RawFact
+from qhapaq_finance.opportunities_cli import _run_offline, run_opportunities
 from qhapaq_finance.sec_client import SecResponse
 
 
@@ -683,6 +685,73 @@ def test_warm_canonical_hit_does_not_load_raw_sec_blob(tmp_path: Path) -> None:
     assert replay.provider_requests == 0
     assert replay.cache_hits == 2
     assert replay.cache_misses == 0
+
+
+def test_opportunity_replay_rejects_rehashed_canonical_observations(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    cutoff = date(2026, 9, 22)
+    live = make_sec_first_provider(tmp_path=tmp_path, payload=_companyfacts(), market_provider=None)
+    expected_records = live.fundamentals(live.universe("sp500", cutoff), cutoff)
+    blob = next((tmp_path / "sec-evidence" / "blobs").glob("*.json"))
+    original_blob = blob.read_bytes()
+    cache_file = next((tmp_path / "canonical").glob("*.json"))
+
+    def factory(cache_root: Path, *, refresh: bool, offline: bool, **kwargs):
+        return SecFirstProvider(
+            universe_provider=FakeUniverse(),
+            evidence_store=SecEvidenceStore(
+                root=cache_root / "sec-evidence",
+                client=None,
+                legacy_cache=None,
+                offline=offline,
+            ),
+            canonical_cache=CanonicalIssuerCache(DiamondCache(cache_root / "canonical")),
+            market_provider=None,
+            refresh=refresh,
+            offline=offline,
+            **kwargs,
+        )
+
+    monkeypatch.setattr("qhapaq_finance.opportunities_cli._production_funnel_provider", factory)
+    original_cache = cache_file.read_bytes()
+    _, verified_run = _run_offline(tmp_path, universe_id="sp500", cutoff=cutoff)
+    assert verified_run.records == expected_records
+    assert verified_run.metadata.provider_requests == verified_run.metadata.cache_misses == 0
+    assert cache_file.read_bytes() == original_cache
+    assert blob.read_bytes() == original_blob
+
+    document = json.loads(cache_file.read_text())
+    observations = document["payload"]["observations"]
+    revenue = next(
+        row for row in observations if row["metric_id"] == "revenue" and row["fiscal_slot"] == "FY1"
+    )
+    revenue["value"] *= 2
+    payload_bytes = json.dumps(
+        document["payload"],
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+        allow_nan=False,
+    ).encode()
+    document["payload_sha256"] = hashlib.sha256(payload_bytes).hexdigest()
+    cache_file.write_text(json.dumps(document))
+    tampered_cache = cache_file.read_bytes()
+
+    with pytest.raises(SecFirstProviderError, match="SEC_CANONICAL_DERIVATION_MISMATCH"):
+        _run_offline(tmp_path, universe_id="sp500", cutoff=cutoff)
+
+    assert blob.read_bytes() == original_blob
+    assert cache_file.read_bytes() == tampered_cache
+
+    output = tmp_path.parent / "opportunity-output"
+    with pytest.raises(SystemExit):
+        run_opportunities(
+            ["--as-of", cutoff.isoformat(), "--cache-root", str(tmp_path), "--output", str(output)]
+        )
+    assert "SEC_CANONICAL_DERIVATION_MISMATCH" in capsys.readouterr().err
+    assert not (output / "snapshot" / "manifest.json").exists()
+    assert not (output / "opportunities.json").exists()
 
 
 def test_sec_provider_rejects_companyfacts_for_a_different_cik(tmp_path: Path) -> None:
